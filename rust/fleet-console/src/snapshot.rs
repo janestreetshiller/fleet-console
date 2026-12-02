@@ -743,8 +743,78 @@ fn profiles(snapshot: &Snapshot) -> Vec<Profile> {
     profiles
 }
 
+
+/// Local network state feeding the menubar tooltip's fault line.
+/// Mirrors the Swift NetworkMonitor fields that `networkFault` reads:
+/// internet reachability is tri-state (None = not checked yet), as are
+/// the two link states, so an unprobed app never fabricates a fault.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkStatus {
+    pub internet_reachable: Option<bool>,
+    pub internet_target: String,
+    pub ethernet_connected: Option<bool>,
+    pub wifi_connected: Option<bool>,
+    pub tailscale_installed: bool,
+    pub tailscale_running: bool,
+    pub tailscale_backend_state: String,
+}
+
+impl Default for NetworkStatus {
+    fn default() -> Self {
+        NetworkStatus {
+            internet_reachable: None,
+            internet_target: "1.1.1.1:443".to_string(),
+            ethernet_connected: None,
+            wifi_connected: None,
+            tailscale_installed: false,
+            tailscale_running: false,
+            tailscale_backend_state: "Unknown".to_string(),
+        }
+    }
+}
+
+/// The tooltip's single network-fault line: the first matching fault in
+/// the Swift order — no internet, no link, Tailscale down, unreachable
+/// devices — or None when the network is healthy or unprobed.
+fn network_fault(network: &NetworkStatus, unreachable: &[&str]) -> Option<String> {
+    if network.internet_reachable == Some(false) {
+        return Some(format!(
+            "no internet — no route to {}",
+            network.internet_target
+        ));
+    }
+    if network.ethernet_connected == Some(false) && network.wifi_connected == Some(false) {
+        return Some(
+            "no network link — neither Ethernet nor Wi-Fi is connected".to_string(),
+        );
+    }
+    if network.tailscale_installed && !network.tailscale_running {
+        return Some(format!(
+            "Tailscale {} — 100.x addresses will not resolve",
+            network.tailscale_backend_state.to_lowercase()
+        ));
+    }
+    if let Some((first, rest)) = unreachable.split_first() {
+        let mut line = format!("{} device(s) unreachable: {first}", unreachable.len());
+        for name in rest {
+            line.push_str(", ");
+            line.push_str(name);
+        }
+        return Some(line);
+    }
+    None
+}
+
 impl FleetView {
     pub fn from_snapshot(snapshot: &Snapshot, now: f64) -> FleetView {
+        FleetView::from_snapshot_with_network(snapshot, &NetworkStatus::default(), now)
+    }
+
+    pub fn from_snapshot_with_network(
+        snapshot: &Snapshot,
+        network: &NetworkStatus,
+        now: f64,
+    ) -> FleetView {
         let awaiting = snapshot
             .messages
             .iter()
@@ -834,18 +904,8 @@ impl FleetView {
                 device.get("name").and_then(serde_json::Value::as_str)
             })
             .collect();
-        if let Some((first, rest)) = unreachable.split_first() {
-            use std::fmt::Write;
-            let mut line = String::with_capacity(
-                26 + 2 * rest.len() + unreachable.iter().map(|name| name.len()).sum::<usize>(),
-            );
-            write!(line, "{} device(s) unreachable: {first}", unreachable.len())
-                .expect("formatting into a string is infallible");
-            for name in rest {
-                line.push_str(", ");
-                line.push_str(name);
-            }
-            lines.push(line);
+        if let Some(fault) = network_fault(network, &unreachable) {
+            lines.push(fault);
         }
         lines.push(format!(
             "fleetd up {}",
@@ -1182,5 +1242,91 @@ mod tests {
         assert_eq!(fmt_relative(Some(160.0), 100.0), "in 1m");
         assert_eq!(fmt_relative(Some(99.0), 100.0), "just now");
         assert_eq!(fmt_relative(Some(40.0), 100.0), "1m ago");
+    }
+
+    fn snap_with_unreachable_device() -> Snapshot {
+        snapshot_from(
+            r#"{"generatedAt":1000.0,"daemon":{"version":"1.1.0","pid":7,"startedAt":400.0,"tickIntervalSec":5},
+                "services":[{"id":"svc","ownerAgent":"claude","state":"running","startedAt":1.0,"updatedAt":2.0}],
+                "devices":[{"name":"Build machine","evidence":{"icmpOK":false}}]}"#,
+        )
+    }
+
+    #[test]
+    fn tooltip_fault_no_internet_wins_over_unreachable_devices() {
+        let snap = snap_with_unreachable_device();
+        let network = NetworkStatus {
+            internet_reachable: Some(false),
+            ..NetworkStatus::default()
+        };
+        let view = FleetView::from_snapshot_with_network(&snap, &network, 1000.0);
+        assert!(view
+            .tooltip
+            .contains("no internet — no route to 1.1.1.1:443"));
+        assert!(!view.tooltip.contains("device(s) unreachable"));
+    }
+
+    #[test]
+    fn tooltip_fault_no_link_wins_over_tailscale_and_devices() {
+        let snap = snap_with_unreachable_device();
+        let network = NetworkStatus {
+            internet_reachable: Some(true),
+            ethernet_connected: Some(false),
+            wifi_connected: Some(false),
+            tailscale_installed: true,
+            tailscale_running: false,
+            tailscale_backend_state: "Stopped".to_string(),
+            ..NetworkStatus::default()
+        };
+        let view = FleetView::from_snapshot_with_network(&snap, &network, 1000.0);
+        assert!(view
+            .tooltip
+            .contains("no network link — neither Ethernet nor Wi-Fi is connected"));
+        assert!(!view.tooltip.contains("Tailscale"));
+        assert!(!view.tooltip.contains("device(s) unreachable"));
+    }
+
+    #[test]
+    fn tooltip_fault_tailscale_down_wins_over_unreachable_devices() {
+        let snap = snap_with_unreachable_device();
+        let network = NetworkStatus {
+            ethernet_connected: Some(true),
+            tailscale_installed: true,
+            tailscale_running: false,
+            tailscale_backend_state: "Stopped".to_string(),
+            ..NetworkStatus::default()
+        };
+        let view = FleetView::from_snapshot_with_network(&snap, &network, 1000.0);
+        assert!(view
+            .tooltip
+            .contains("Tailscale stopped — 100.x addresses will not resolve"));
+        assert!(!view.tooltip.contains("device(s) unreachable"));
+    }
+
+    #[test]
+    fn tooltip_fault_unreachable_devices_when_network_is_healthy() {
+        let snap = snap_with_unreachable_device();
+        let network = NetworkStatus {
+            internet_reachable: Some(true),
+            ethernet_connected: Some(true),
+            wifi_connected: Some(false),
+            tailscale_installed: true,
+            tailscale_running: true,
+            tailscale_backend_state: "Running".to_string(),
+            ..NetworkStatus::default()
+        };
+        let view = FleetView::from_snapshot_with_network(&snap, &network, 1000.0);
+        assert!(view
+            .tooltip
+            .contains("1 device(s) unreachable: Build machine"));
+    }
+
+    #[test]
+    fn tooltip_with_default_network_matches_plain_from_snapshot() {
+        let snap = snap_with_unreachable_device();
+        let plain = FleetView::from_snapshot(&snap, 1000.0);
+        let with_network =
+            FleetView::from_snapshot_with_network(&snap, &NetworkStatus::default(), 1000.0);
+        assert_eq!(plain.tooltip, with_network.tooltip);
     }
 }

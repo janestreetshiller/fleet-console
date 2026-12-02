@@ -53,8 +53,8 @@ Source build: FleetConsole 1.3.0, bundle version 11, arm64, `CFBundleShortVersio
 - [x] Alert colour is system red when tint is `.bad` (disconnected or any critical), otherwise system orange; tint is `.warn` for awaiting replies or warnings, nil when healthy.
 - [x] Menubar tooltip when disconnected is exactly `FleetConsole — controller not running`; when connected its first line is counts joined by ` · ` for running services, unmanaged count if any, critical count if any, and warning count if any.
 - [x] Tooltip then lists up to the first 4 agent profiles as `id: headline`, appending ` — N awaiting your answer` when that profile has awaiting replies.
-- [ ] Tooltip then shows `next lease expires <relative time>` when any agent profile has a lease expiry, then a network-fault line if one exists, then `fleetd up <duration>`.
-- [ ] Network-fault tooltip lines cover, in order: no internet, no Ethernet and no Wi-Fi link, Tailscale installed but not running, and N unreachable devices with their names.
+- [x] Tooltip then shows `next lease expires <relative time>` when any agent profile has a lease expiry, then a network-fault line if one exists, then `fleetd up <duration>`.
+- [x] Network-fault tooltip lines cover, in order: no internet, no Ethernet and no Wi-Fi link, Tailscale installed but not running, and N unreachable devices with their names.
 - [x] Accessibility label for the menubar button is `FleetConsole fleet — <tooltip with newlines replaced by commas>. <label value readings>` plus the alert text when present.
 - [x] Left click toggles the popover; right click or Control-click shows the context menu instead; opening the popover calls refresh-all and marks messages seen.
 - [ ] Popover is an `NSPopover` with `.transient` behaviour, animation on, and preferred-content-size hosting.

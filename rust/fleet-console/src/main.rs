@@ -19,6 +19,7 @@ mod awareness_layout;
 mod config;
 mod controller;
 mod dashboard;
+mod network;
 #[cfg(target_os = "macos")]
 mod mac_launch;
 #[cfg(any(target_os = "macos", test))]
@@ -678,7 +679,8 @@ fn apply_snapshot(snapshot: snapshot::Snapshot, cx: &mut App) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
-    let view = FleetView::from_snapshot(&snapshot, now);
+    let network = network::probe_cached();
+    let view = FleetView::from_snapshot_with_network(&snapshot, &network, now);
     eprintln!(
         "FleetConsole: fleet status '{}' alert '{}'",
         view.status_line, view.alert
