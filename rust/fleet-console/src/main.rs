@@ -76,8 +76,6 @@ pub enum ShellEvent {
     Processes(Vec<sampler::ProcRow>),
     LaunchServices(Vec<LaunchRow>),
     ShowModule(Module),
-    #[cfg(target_os = "macos")]
-    DashboardHandoff(Module),
     Reconcile,
     ConfigLoaded(ConfigRead),
     EditConfiguration,
@@ -364,12 +362,6 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
                     return;
                 }
             }
-            #[cfg(target_os = "macos")]
-            ShellEvent::DashboardHandoff(module) => {
-                if cx.update(|cx| open_launched_dashboard(cx, module)).is_err() {
-                    return;
-                }
-            }
             ShellEvent::Reconcile => {
                 let _ = controller::send_one_shot(&fleet_proto::RpcRequest::new(
                     fleet_proto::RpcOp::Reconcile,
@@ -601,13 +593,9 @@ fn apply_launch_services(rows: Vec<LaunchRow>, cx: &mut App) {
 }
 
 fn open_dashboard(cx: &mut App, module: Module) {
-    cx.defer(move |cx| show_dashboard(cx, module));
-}
-
-fn open_launched_dashboard(cx: &mut App, module: Module) {
     #[cfg(target_os = "macos")]
     cx.activate(true);
-    open_dashboard(cx, module);
+    cx.defer(move |cx| show_dashboard(cx, module));
 }
 
 fn show_dashboard(cx: &mut App, module: Module) {
@@ -1071,7 +1059,7 @@ fn main() {
             toggle_popover(cx);
         }
         if let Some(module) = dashboard_at_launch {
-            open_launched_dashboard(cx, module);
+            open_dashboard(cx, module);
         }
     });
 }

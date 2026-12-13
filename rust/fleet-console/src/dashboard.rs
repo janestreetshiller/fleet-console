@@ -718,7 +718,7 @@ impl DashboardView {
             })))
             .child(div().text_size(px(13.0)).child(if query.is_empty() {
                 "Tab to sort  ·  Type a name or PID to filter".into()
-            } else { format!("Filter: {query}  ·  {} matches", rows.len()) }));
+            } else { format!("Filter: {query}  ·  Matches: {}", rows.len()) }));
         if !query.is_empty() {
             tools = tools.child(map_button("process-clear", "Clear   Esc").on_click(cx.listener(|view, _, _, cx| {
                 view.process_filter.clear();
@@ -742,9 +742,9 @@ impl DashboardView {
                 let row = &processes[*index];
                 div().h(px(26.)).flex().items_center()
                     .child(cell(row.pid.to_string(), 88., 0xBDBBB6))
-                    .child(div().w(px(230.)).pr(px(8.)).text_size(px(13.)).truncate().child(row.name.clone()))
+                    .child(div().w(px(218.)).mr(px(12.)).flex_none().text_size(px(13.)).truncate().child(row.name.clone()))
                     .child(cell(row.uid.map_or_else(|| "—".into(), |uid| uid.to_string()), 74., 0xBDBBB6))
-                    .child(cell(format!("{}h {:02}m", row.age / 3600, row.age / 60 % 60), 100., 0xBDBBB6))
+                    .child(cell(row.age.map_or_else(|| "—".into(), |age| format!("{}h {:02}m", age / 3600, age / 60 % 60)), 100., 0xBDBBB6))
                     .child(cell(format!("{:.1}%", row.cpu_pct), 88., 0xF0EEE9))
                     .child(cell(fmt_bytes(row.mem_bytes), 100., 0xF0EEE9))
             }).collect()

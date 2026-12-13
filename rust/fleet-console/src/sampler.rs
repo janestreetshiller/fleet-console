@@ -76,7 +76,7 @@ pub struct DiskRow {
 pub struct ProcRow {
     pub pid: u32,
     pub uid: Option<u32>,
-    pub age: u64,
+    pub age: Option<u64>,
     pub name: String,
     pub cpu_pct: f32,
     pub mem_bytes: u64,
@@ -94,7 +94,7 @@ pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
         .map(|process| ProcRow {
             pid: process.pid().as_u32(),
             uid: process.user_id().map(|user| **user),
-            age: process.run_time(),
+            age: (process.start_time() != 0).then(|| process.run_time()),
             name: process.name().to_string_lossy().into_owned(),
             cpu_pct: process.cpu_usage(),
             mem_bytes: process.memory(),

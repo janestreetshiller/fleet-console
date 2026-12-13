@@ -313,7 +313,7 @@ extern "C" fn open_dashboard(observer: &Object, _: Sel, notification: id) {
             .map_or(Module::Overview, |(_, module)| *module);
         let sender = *observer.get_ivar::<*mut c_void>(OBSERVER_SENDER);
         let sender = &*sender.cast::<UnboundedSender<ShellEvent>>();
-        let _ = sender.unbounded_send(ShellEvent::DashboardHandoff(module));
+        let _ = sender.unbounded_send(ShellEvent::ShowModule(module));
     }
 }
 
