@@ -563,6 +563,14 @@ fn spawn_process_sampler(
             }
             if !primed || last_sample.elapsed() >= interval {
                 if !primed {
+                    // Newly discovered macOS processes have no CPU baseline until refreshed.
+                    #[cfg(target_os = "macos")]
+                    if system.processes().is_empty() {
+                        system.refresh_processes_specifics(
+                            sysinfo::ProcessesToUpdate::All,
+                            sysinfo::ProcessRefreshKind::new(),
+                        );
+                    }
                     system.refresh_processes(sysinfo::ProcessesToUpdate::All);
                     primed = true;
                     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
