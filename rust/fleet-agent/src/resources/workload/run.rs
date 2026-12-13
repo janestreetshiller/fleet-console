@@ -325,7 +325,6 @@ impl Agent {
                 "--collect",
                 "--expand-environment=no",
                 "--description=Fleet agent job",
-                "--property=CPUAccounting=yes",
                 "--property=TimeoutStopSec=3s",
             ])
             .arg(format!("--property=RuntimeMaxSec={seconds}s"))
