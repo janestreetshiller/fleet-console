@@ -75,18 +75,26 @@ pub struct DiskRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcRow {
     pub pid: u32,
+    pub uid: Option<u32>,
+    pub age: u64,
     pub name: String,
     pub cpu_pct: f32,
     pub mem_bytes: u64,
 }
 
 pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
-    system.refresh_processes(sysinfo::ProcessesToUpdate::All);
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        sysinfo::ProcessRefreshKind::new().with_memory().with_cpu().with_user(sysinfo::UpdateKind::Always),
+    );
     let mut rows: Vec<ProcRow> = system
         .processes()
         .values()
+        .filter(|p| !matches!(p.thread_kind(), Some(sysinfo::ThreadKind::Userland)))
         .map(|process| ProcRow {
             pid: process.pid().as_u32(),
+            uid: process.user_id().map(|user| **user),
+            age: process.run_time(),
             name: process.name().to_string_lossy().into_owned(),
             cpu_pct: process.cpu_usage(),
             mem_bytes: process.memory(),
@@ -97,7 +105,6 @@ pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
             .partial_cmp(&a.cpu_pct)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    rows.truncate(25);
     rows
 }
 
@@ -123,7 +130,7 @@ pub struct Sampler {
     disks: sysinfo::Disks,
     networks: sysinfo::Networks,
     cpu_primed: bool,
-    network_primed: bool,
+    network_sample: Option<std::time::Instant>,
     cpu_help: String,
 }
 
@@ -144,7 +151,7 @@ impl Sampler {
             disks: sysinfo::Disks::new_with_refreshed_list(),
             networks: sysinfo::Networks::new_with_refreshed_list(),
             cpu_primed: false,
-            network_primed: false,
+            network_sample: None,
             cpu_help,
         }
     }
@@ -183,12 +190,9 @@ impl Sampler {
                 available: disk.available_space(),
             })
             .collect();
-        let (net_down_bps, net_up_bps) = if self.network_primed {
-            network_rates(&self.networks)
-        } else {
-            (None, None)
-        };
-        self.network_primed = true;
+        let now = std::time::Instant::now();
+        let (net_down_bps, net_up_bps) = self.network_sample.replace(now)
+            .map_or((None, None), |then| network_rates(&self.networks, now - then));
         Sample {
             meters: Meters {
                 cpu: cpu_share.and_then(|share| percent_of(share)),
@@ -231,7 +235,7 @@ fn disk_reading(disks: &sysinfo::Disks) -> (Option<f64>, u64, u64) {
     )
 }
 
-fn network_rates(networks: &sysinfo::Networks) -> (Option<f64>, Option<f64>) {
+fn network_rates(networks: &sysinfo::Networks, elapsed: Duration) -> (Option<f64>, Option<f64>) {
     let mut down: u64 = 0;
     let mut up: u64 = 0;
     let mut any = false;
@@ -246,7 +250,7 @@ fn network_rates(networks: &sysinfo::Networks) -> (Option<f64>, Option<f64>) {
     if !any {
         return (None, None);
     }
-    let seconds = SAMPLE_INTERVAL.as_secs_f64();
+    let seconds = elapsed.as_secs_f64();
     (
         Some(down as f64 / seconds),
         Some(up as f64 / seconds),

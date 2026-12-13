@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub mod resources;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentState {
     Idle,
@@ -295,7 +297,7 @@ impl OurosAdapter for OurosBrainBridge {
                 }
                 Err(format!("Agent {target_id} not found"))
             }
-            _ => Ok(format!("Remediation {action} dispatched to {target_id}")),
+            _ => Err(format!("Unsupported remediation {action} for {target_id}")),
         }
     }
 

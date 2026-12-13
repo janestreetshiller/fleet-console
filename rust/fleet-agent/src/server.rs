@@ -1,5 +1,6 @@
 
 use crate::tools::{self, Dispatcher};
+use crate::resources::{adapter, Agent};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -8,11 +9,12 @@ pub const PROTOCOL_VERSION: &str = "2024-11-05";
 
 pub struct Server<'a> {
     dispatcher: Dispatcher<'a>,
+    pub resources_only: bool,
 }
 
 impl<'a> Server<'a> {
     pub fn new(dispatcher: Dispatcher<'a>) -> Self {
-        Self { dispatcher }
+        Self { dispatcher, resources_only: false }
     }
 
     pub fn serve(&mut self, mut reader: impl BufRead, mut writer: impl Write) -> io::Result<()> {
@@ -52,6 +54,9 @@ impl<'a> Server<'a> {
                 ),
                 "notifications/initialized" | "initialized" => continue,
                 "ping" => result_response(id, json!({})),
+                "tools/list" if self.resources_only => {
+                    result_response(id, json!({"tools":adapter::tools()}))
+                }
                 "tools/list" => {
                     let tools: Value =
                         serde_json::from_str(&tools::tools_list_payload()).unwrap_or(json!([]));
@@ -63,13 +68,22 @@ impl<'a> Server<'a> {
                         .and_then(|n| n.as_str())
                         .unwrap_or("");
                     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-                    match self.dispatcher.call(name, &arguments) {
-                        Ok(result) => result_response(
-                            id,
-                            json!({
+                    let outcome = if self.resources_only {
+                        Agent::local().map_err(|e| e.to_string())
+                            .and_then(|agent| adapter::call(&agent, name, arguments))
+                    } else {
+                        self.dispatcher.call(name, &arguments).map_err(|e| e.to_string())
+                    };
+                    match outcome {
+                        Ok(result) => {
+                            let mut body = json!({
                                 "content": [{ "type": "text", "text": tools::canonical(&result) }],
-                            }),
-                        ),
+                            });
+                            if self.resources_only && name == "fleet_resolve" && result["status"] != "verified" {
+                                body["isError"] = json!(true);
+                            }
+                            result_response(id, body)
+                        }
                         Err(error) => {
                             result_response(
                                 id,

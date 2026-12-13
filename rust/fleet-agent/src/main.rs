@@ -1,6 +1,7 @@
 
 use fleet_agent::engine::{self, EngineConfig, HttpModelClient, ModelClient};
 use fleet_agent::meter::{self, MeterRecord, TurnUsage};
+use fleet_agent::resources::{adapter, Agent, Resource};
 use fleet_agent::{default_ledger_path, default_socket_path, guard, server, tools};
 use serde_json::json;
 use std::io::{IsTerminal, Read, Write};
@@ -10,6 +11,12 @@ const USAGE: &str = "fleet-agent — the FleetConsole resident operations agent
 
 USAGE:
     fleet-agent serve                    MCP stdio server (JSON-RPC 2.0)
+    fleet-agent serve --resources        only fleet_inspect, fleet_resolve and fleet_result
+    fleet-agent inspect storage|cpu|gpu  local reading and exact action preview
+    fleet-agent resolve '<JSON>'         apply that preview with confirm=true
+    fleet-agent result REQUEST_ID        read a saved receipt
+    fleet-agent capture                  save a private process snapshot and expanded copy
+    fleet-agent benchmark cpu|gpu SEC    opt in a bounded Linux diagnostic (1–300 s)
     fleet-agent propose \"<question>\"     read-only proposal against a configured endpoint
     fleet-agent propose --json \"<question>\" machine-readable proposal
     fleet-agent propose --prompt-file PATH read the complete UTF-8 question from a file
@@ -26,7 +33,21 @@ ENVIRONMENT:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("serve") => cmd_serve(),
+        Some("serve") if args.len() == 1 => cmd_serve(false),
+        Some("serve") if args[1..] == ["--resources"] => cmd_serve(true),
+        Some("inspect" | "resolve" | "result" | "capture" | "benchmark") => {
+            match local_command(&args) {
+                Ok(value) => {
+                    println!("{value}");
+                    if args[0] == "resolve" && value["status"] != "verified" {
+                        ExitCode::FAILURE
+                    } else {
+                        ExitCode::SUCCESS
+                    }
+                }
+                Err(error) => proposal_error(true, &format!("{error:#}")),
+            }
+        }
         Some("ask" | "propose") => cmd_ask(&args[1..]),
         Some("meter") => cmd_meter(&args[1..]),
         Some("self-check") => cmd_self_check(),
@@ -41,10 +62,26 @@ fn main() -> ExitCode {
     }
 }
 
-fn cmd_serve() -> ExitCode {
+fn local_command(args: &[String]) -> anyhow::Result<serde_json::Value> {
+    let agent = Agent::local()?;
+    let (name, value) = match (args[0].as_str(), &args[1..]) {
+        ("capture", []) => return agent.capture(),
+        ("benchmark", [kind, duration]) => {
+            let resource: Resource = serde_json::from_value(json!(kind))?;
+            return agent.benchmark(resource, duration.parse()?);
+        }
+        ("inspect", [kind]) => ("fleet_inspect", json!({"resource":kind})),
+        ("resolve", [request]) => ("fleet_resolve", serde_json::from_str(request)?),
+        ("result", [id]) => ("fleet_result", json!({"requestId":id})),
+        _ => anyhow::bail!("Invalid arguments. See fleet-agent --help"),
+    };
+    adapter::call(&agent, name, value).map_err(anyhow::Error::msg)
+}
+
+fn cmd_serve(resources_only: bool) -> ExitCode {
     let socket = default_socket_path();
-    let mut client = fleet_agent::connect_controller(&socket);
-    if client.is_none() {
+    let mut client = if resources_only { None } else { fleet_agent::connect_controller(&socket) };
+    if !resources_only && client.is_none() {
         eprintln!(
             "fleet-agent: fleetd socket {} not reachable — tools/call will fail closed until the controller is up",
             socket.display()
@@ -55,6 +92,7 @@ fn cmd_serve() -> ExitCode {
         socket_path: socket,
     };
     let mut srv = server::Server::new(dispatcher);
+    srv.resources_only = resources_only;
     match srv.serve(std::io::stdin().lock(), std::io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

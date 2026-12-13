@@ -15,6 +15,7 @@ use gpui::{
 #[cfg(target_os = "macos")]
 use gpui::{point, WindowKind};
 
+mod activity;
 mod awareness_layout;
 mod config;
 mod controller;
@@ -43,6 +44,7 @@ actions!(
     [
         OpenDashboard,
         ShowOverview,
+        ShowActivity,
         ShowProcesses,
         ShowStorage,
         ShowServices,
@@ -62,6 +64,7 @@ pub const METER_TEXT: &str = "CPU —   RAM —   DISK —";
 pub const TOOLTIP_DISCONNECTED: &str = "FleetConsole — controller not running";
 pub const POPOVER_SIZE: (f32, f32) = (480.0, 260.0);
 const CONFIG_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+static DASHBOARD_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub enum ShellEvent {
@@ -162,7 +165,7 @@ pub struct Shell {
     snapshot: Option<Arc<snapshot::Snapshot>>,
     popover: Option<WindowHandle<PopoverView>>,
     dashboard: Option<WindowHandle<DashboardView>>,
-    processes: Vec<sampler::ProcRow>,
+    processes: Arc<Vec<sampler::ProcRow>>,
     launch_rows: Vec<LaunchRow>,
     config_path: Arc<ConfigPath>,
     config: ConfigRead,
@@ -537,7 +540,7 @@ fn spawn_process_sampler(
 ) {
     std::thread::spawn(move || {
         let mut system = sysinfo::System::new();
-        system.refresh_processes(sysinfo::ProcessesToUpdate::All);
+        let mut primed = false;
         let mut last_sample = Instant::now();
         let mut last_check = last_sample;
         while !tx.is_closed() {
@@ -553,7 +556,17 @@ fn spawn_process_sampler(
                     }
                 }
             }
-            if last_sample.elapsed() >= interval {
+            if !DASHBOARD_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                primed = false;
+                std::thread::sleep(CONFIG_CHECK_INTERVAL);
+                continue;
+            }
+            if !primed || last_sample.elapsed() >= interval {
+                if !primed {
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::All);
+                    primed = true;
+                    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+                }
                 let rows = sampler::collect_processes(&mut system);
                 last_sample = Instant::now();
                 if tx.unbounded_send(ShellEvent::Processes(rows)).is_err() {
@@ -570,7 +583,7 @@ fn spawn_process_sampler(
 }
 
 fn apply_processes(rows: Vec<sampler::ProcRow>, cx: &mut App) {
-    cx.global_mut::<Shell>().processes = rows;
+    cx.global_mut::<Shell>().processes = Arc::new(rows);
     push_dashboard(cx);
 }
 
@@ -627,10 +640,27 @@ fn show_dashboard(cx: &mut App, module: Module) {
         app_id: Some(BUNDLE_ID.into()),
         ..Default::default()
     };
-    if let Ok(handle) = cx.open_window(options, |_, cx| {
+    if let Ok(handle) = cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             DashboardView::start_topology_clock(cx);
+            let focus = cx.focus_handle();
+            window.focus(&focus);
+            cx.observe_window_activation(window, |view: &mut DashboardView, window, cx| {
+                view.activity.active = window.is_window_active();
+                DASHBOARD_ACTIVE.store(view.activity.active, std::sync::atomic::Ordering::Relaxed);
+                view.refresh_activity(cx);
+                cx.notify();
+            }).detach();
+            cx.on_release(|_, _| DASHBOARD_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed)).detach();
+            let active = window.is_window_active();
+            DASHBOARD_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+            let mut activity = activity::Activity::default();
+            activity.active = active;
             DashboardView {
+                focus,
+                activity,
+                process_filter: String::new(),
+                memory_first: false,
                 module,
                 connected,
                 view,
@@ -742,7 +772,8 @@ fn push_popover_status(cx: &mut App) {
     }
 }
 
-const DASHBOARD_ROUTES: [(&str, Module); 6] = [
+const DASHBOARD_ROUTES: [(&str, Module); 7] = [
+    ("activity", Module::Activity),
     ("overview", Module::Overview),
     ("processes", Module::Processes),
     ("storage", Module::Storage),
@@ -773,6 +804,7 @@ fn set_app_menus(cx: &mut App, sections: MenuSections) {
         MenuItem::action("Open Dashboard", OpenDashboard),
         MenuItem::separator(),
         MenuItem::action("Overview", ShowOverview),
+        MenuItem::action("Local activity", ShowActivity),
     ];
     if sections.processes {
         view_items.push(MenuItem::action("Processes", ShowProcesses));
@@ -838,7 +870,7 @@ fn main() {
     }
     if args.iter().any(|a| a == "--help") {
         println!(
-            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              overview, processes, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
+            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              activity, overview, processes, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
         );
         #[cfg(target_os = "macos")]
         println!("  --review    open the Dashboard in review mode (no Dock icon)\n");
@@ -899,6 +931,14 @@ fn main() {
             gpui::KeyBinding::new("cmd-4", ShowServices, None),
             gpui::KeyBinding::new("cmd-5", ShowEvents, None),
             gpui::KeyBinding::new("cmd-6", ShowLaunchServices, None),
+            gpui::KeyBinding::new("cmd-7", ShowActivity, None),
+            gpui::KeyBinding::new("ctrl-1", ShowOverview, None),
+            gpui::KeyBinding::new("ctrl-2", ShowProcesses, None),
+            gpui::KeyBinding::new("ctrl-3", ShowStorage, None),
+            gpui::KeyBinding::new("ctrl-4", ShowServices, None),
+            gpui::KeyBinding::new("ctrl-5", ShowEvents, None),
+            gpui::KeyBinding::new("ctrl-6", ShowLaunchServices, None),
+            gpui::KeyBinding::new("ctrl-7", ShowActivity, None),
             gpui::KeyBinding::new("cmd-r", RefreshProbes, None),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
@@ -913,6 +953,9 @@ fn main() {
         });
         cx.on_action(|_: &ShowOverview, cx: &mut App| {
             open_dashboard(cx, Module::Overview)
+        });
+        cx.on_action(|_: &ShowActivity, cx: &mut App| {
+            open_dashboard(cx, Module::Activity)
         });
         cx.on_action(|_: &ShowProcesses, cx: &mut App| {
             open_dashboard(cx, Module::Processes)
@@ -975,7 +1018,7 @@ fn main() {
             snapshot: None,
             popover: None,
             dashboard: None,
-            processes: Vec::new(),
+            processes: Arc::default(),
             launch_rows: Vec::new(),
             config_path: Arc::clone(&config_path),
             config,
@@ -1003,12 +1046,16 @@ fn main() {
 
         std::thread::spawn(move || {
             let mut sampler = sampler::Sampler::new();
+            let mut primed = false;
             loop {
                 let sample = sampler.sample();
                 if tx.unbounded_send(ShellEvent::Sample(sample)).is_err() {
                     return;
                 }
-                std::thread::sleep(sampler::SAMPLE_INTERVAL);
+                let visible = DASHBOARD_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+                let interval = sampler::SAMPLE_INTERVAL;
+                std::thread::sleep(if visible || !primed { interval } else { interval * 4 });
+                primed = true;
             }
         });
 
@@ -1092,6 +1139,7 @@ mod mac_status {
             14 => ShellEvent::EditConfiguration,
             15 => ShellEvent::ReplayWelcome,
             16 => ShellEvent::ShowCliSetup,
+            17 => ShellEvent::ShowModule(super::Module::Activity),
             _ => return,
         };
         send(event);
@@ -1151,6 +1199,7 @@ mod mac_status {
             add_menu_item(menu, target, "Open Dashboard", action, 4, "0", true);
             add_separator(menu);
             add_menu_item(menu, target, "Monitor This Mac", action, 0, "", false);
+            add_menu_item(menu, target, "Local activity", action, 17, "7", true);
             add_menu_item(menu, target, "Overview", action, 5, "", true);
             if sections.processes {
                 add_menu_item(menu, target, "Processes", action, 6, "", true);
@@ -1537,7 +1586,8 @@ mod linux_tray {
                     ShellEvent::ShowModule(Module::Overview),
                 ),
                 MenuItem::Separator,
-                header_item("Monitor This Mac"),
+                header_item("This computer"),
+                entry("Local activity".into(), ShellEvent::ShowModule(Module::Activity)),
                 entry(
                     "Overview".into(),
                     ShellEvent::ShowModule(Module::Overview),
@@ -1610,6 +1660,7 @@ mod tests {
         for (arg, module) in [
             ("--dashboard", Module::Overview),
             ("--dashboard=overview", Module::Overview),
+            ("--dashboard=activity", Module::Activity),
             ("--dashboard=processes", Module::Processes),
             ("--dashboard=storage", Module::Storage),
             ("--dashboard=services", Module::Services),

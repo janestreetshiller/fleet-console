@@ -14,6 +14,7 @@ use crate::snapshot::{fmt_relative, FleetTopology, FleetView, Snapshot, Topology
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Module {
+    Activity,
     Overview,
     Processes,
     Storage,
@@ -23,8 +24,9 @@ pub enum Module {
 }
 
 impl Module {
-    pub fn all() -> [Module; 6] {
+    pub fn all() -> [Module; 7] {
         [
+            Module::Activity,
             Module::Overview,
             Module::Processes,
             Module::Storage,
@@ -36,6 +38,7 @@ impl Module {
 
     pub fn nav_label(self) -> &'static str {
         match self {
+            Module::Activity => "Local activity",
             Module::Overview => "Overview",
             Module::Processes => "Processes",
             Module::Storage => "Storage",
@@ -47,6 +50,7 @@ impl Module {
 
     pub fn title(self) -> &'static str {
         match self {
+            Module::Activity => "Local activity",
             Module::Overview => "Agent awareness",
             Module::Processes => "Processes",
             Module::Storage => "Storage",
@@ -135,11 +139,15 @@ pub fn fetch_launch_services() -> Vec<LaunchRow> {
 }
 
 pub struct DashboardView {
+    pub focus: gpui::FocusHandle,
+    pub activity: crate::activity::Activity,
     pub module: Module,
     pub connected: bool,
     pub view: Option<FleetView>,
     pub sample: Option<Sample>,
-    pub processes: Vec<ProcRow>,
+    pub processes: Arc<Vec<ProcRow>>,
+    pub process_filter: String,
+    pub memory_first: bool,
     pub launch_rows: Vec<LaunchRow>,
     pub scroll: ScrollHandle,
     pub(crate) snapshot: Option<Arc<Snapshot>>,
@@ -315,7 +323,7 @@ fn fmt_mem(mb: Option<f64>) -> String {
 fn header(text: &str) -> impl IntoElement {
     div()
         .text_size(px(17.0))
-        .text_color(rgb(0xFFFFFF))
+        .text_color(rgb(0xF0EEE9))
         .child(text.to_string())
 }
 
@@ -336,6 +344,7 @@ impl DashboardView {
             loop {
                 executor.timer(Duration::from_secs(1)).await;
                 if this.update(cx, |view, cx| {
+                    view.refresh_activity(cx);
                     if view.module == Module::Overview
                         && view.topology.as_ref().and_then(|cache| cache.map.projection.valid_until)
                             .is_some_and(|until| now_seconds() > until)
@@ -691,32 +700,70 @@ impl DashboardView {
         body
     }
 
-    fn processes(&self) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap(px(4.0));
-        body = body.child(
-            div()
-                .flex()
-                .flex_row()
-                .child(cell("PID".into(), 70.0, 0x8E8E93))
-                .child(cell("Name".into(), 260.0, 0x8E8E93))
-                .child(cell("CPU".into(), 80.0, 0x8E8E93))
-                .child(cell("Memory".into(), 110.0, 0x8E8E93)),
-        );
-        if self.processes.is_empty() {
-            body = body.child(div().text_size(px(12.0)).child("No process sample yet"));
+    fn processes(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let query = &self.process_filter;
+        let mut rows: Vec<_> = self.processes.iter().enumerate().filter_map(|(index, p)| {
+            (query.is_empty() || p.name.to_lowercase().contains(query)
+                || p.pid.to_string().starts_with(query)).then_some(index)
+        }).collect();
+        if self.memory_first {
+            rows.sort_unstable_by_key(|i| std::cmp::Reverse(self.processes[*i].mem_bytes));
         }
-        for process in &self.processes {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .child(cell(process.pid.to_string(), 70.0, 0xFFFFFF))
-                    .child(cell(process.name.clone(), 260.0, 0xFFFFFF))
-                    .child(cell(format!("{:.1}%", process.cpu_pct), 80.0, 0xFFFFFF))
-                    .child(cell(fmt_bytes(process.mem_bytes), 110.0, 0xFFFFFF)),
-            );
+        let mut body = div().flex().flex_col().gap(px(10.0));
+        let sort = if self.memory_first { "Sort by CPU" } else { "Sort by memory" };
+        let mut tools = div().flex().gap(px(14.0)).items_center()
+            .child(map_button("process-sort", sort).on_click(cx.listener(|view, _, _, cx| {
+                view.memory_first = !view.memory_first;
+                cx.notify();
+            })))
+            .child(div().text_size(px(13.0)).child(if query.is_empty() {
+                "Tab to sort  ·  Type a name or PID to filter".into()
+            } else { format!("Filter: {query}  ·  {} matches", rows.len()) }));
+        if !query.is_empty() {
+            tools = tools.child(map_button("process-clear", "Clear   Esc").on_click(cx.listener(|view, _, _, cx| {
+                view.process_filter.clear();
+                cx.notify();
+            })));
         }
-        body
+        body = body.child(tools).child(div().flex()
+            .child(cell("PID".into(), 88., 0xBDBBB6))
+            .child(cell("Process".into(), 230., 0xBDBBB6))
+            .child(cell("UID".into(), 74., 0xBDBBB6))
+            .child(cell("Running".into(), 100., 0xBDBBB6))
+            .child(cell(if self.memory_first {"CPU"} else {"CPU ↓"}.into(), 88., 0xBDBBB6))
+            .child(cell(if self.memory_first {"Memory ↓"} else {"Memory"}.into(), 100., 0xBDBBB6)));
+        if rows.is_empty() {
+            return body.child(if self.processes.is_empty() {"Waiting for a process sample…"} else {"No matching process"});
+        }
+        let processes = Arc::clone(&self.processes);
+        let height = (f32::from(window.viewport_size().height) - 156.).max(120.);
+        body.child(uniform_list("process-list", rows.len(), move |range, _, _| {
+            rows[range].iter().map(|index| {
+                let row = &processes[*index];
+                div().h(px(26.)).flex().items_center()
+                    .child(cell(row.pid.to_string(), 88., 0xBDBBB6))
+                    .child(div().w(px(230.)).pr(px(8.)).text_size(px(13.)).truncate().child(row.name.clone()))
+                    .child(cell(row.uid.map_or_else(|| "—".into(), |uid| uid.to_string()), 74., 0xBDBBB6))
+                    .child(cell(format!("{}h {:02}m", row.age / 3600, row.age / 60 % 60), 100., 0xBDBBB6))
+                    .child(cell(format!("{:.1}%", row.cpu_pct), 88., 0xF0EEE9))
+                    .child(cell(fmt_bytes(row.mem_bytes), 100., 0xF0EEE9))
+            }).collect()
+        }).h(px(height)).w_full())
+    }
+
+    fn process_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.module != Module::Processes || event.keystroke.modifiers.modified() { return; }
+        match event.keystroke.key.as_str() {
+            "escape" => self.process_filter.clear(),
+            "tab" => self.memory_first = !self.memory_first,
+            "backspace" => { self.process_filter.pop(); }
+            key if key.chars().count() == 1 && self.process_filter.len() < 100 =>
+                self.process_filter.push_str(&key.to_lowercase()),
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn storage(&self) -> impl IntoElement {
@@ -765,7 +812,7 @@ impl DashboardView {
                                             .h_full()
                                             .w(gpui::relative(share as f32))
                                             .rounded(px(3.0))
-                                            .bg(rgb(0xF17B33)),
+                                            .bg(rgb(0xD9CFBA)),
                                     ),
                             )
                             .child(
@@ -913,6 +960,14 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_activity(cx);
+        let light = self.module == Module::Activity
+            && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
+        let (frame, ink, selection) = if light {
+            (0xEDEBE6, 0x20201F, 0xDCD7CE)
+        } else {
+            (0x1F1F1F, 0xF0EEE9, 0x3A3A3C)
+        };
         let mut sidebar = div()
             .flex()
             .flex_col()
@@ -931,12 +986,10 @@ impl Render for DashboardView {
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
-                    .bg(if selected {
-                        rgb(0x3A3A3C)
-                    } else {
-                        rgb(0x1F1F1F)
-                    })
+                    .bg(rgb(if selected { selection } else { frame }))
+                    .hover(move |s| s.bg(rgb(selection)))
                     .text_size(px(13.0))
+                    .cursor_pointer()
                     .child(module.nav_label())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.module = module;
@@ -945,22 +998,26 @@ impl Render for DashboardView {
             );
         }
         let content = match self.module {
+            Module::Activity => self.activity_panel(window, cx).into_any_element(),
             Module::Overview => {
                 self.refresh_topology();
                 self.overview(window, cx).into_any_element()
             }
-            Module::Processes => self.processes().into_any_element(),
+            Module::Processes => self.processes(window, cx).into_any_element(),
             Module::Storage => self.storage().into_any_element(),
             Module::Services => self.services().into_any_element(),
             Module::Events => self.events().into_any_element(),
             Module::LaunchServices => self.launch_services().into_any_element(),
         };
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::activity_keys))
+            .on_key_down(cx.listener(Self::process_keys))
             .flex()
             .flex_row()
             .size_full()
-            .bg(rgb(0x1F1F1F))
-            .text_color(rgb(0xFFFFFF))
+            .bg(rgb(frame))
+            .text_color(rgb(ink))
             .child(sidebar)
             .child(
                 div()
@@ -970,7 +1027,7 @@ impl Render for DashboardView {
                     .gap(px(12.0))
                     .min_w_0()
                     .p(px(CONTENT_PADDING))
-                    .child(header(self.module.title()))
+                    .child(div().text_size(px(17.)).child(self.module.title()))
                     .children(crate::config_warning(cx))
                     .child(
                         div()

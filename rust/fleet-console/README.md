@@ -77,7 +77,8 @@ What exists in this scaffold:
   next-lease line, and daemon uptime, and opening the popover sends
   markSeen and refreshDevices, all derived with the Swift rules.
 - Local sampling (`src/sampler.rs`): a sampler thread reads this
-  machine every 2 seconds and feeds the menubar status item (macOS),
+  machine every 2 seconds (8 seconds when the dashboard is inactive)
+  and feeds the menubar status item (macOS),
   the tray title/menu/tooltip text (Linux), and the popover meter row.
   Until the first sample lands, and for any single reading a platform
   cannot produce, that meter shows `—`. Percents are rounded integers,
@@ -106,6 +107,33 @@ Platform bridges, kept as small as the platforms allow:
 - Linux (`mod linux_tray`): GPUI 0.2 has no tray at all, so the crate
   publishes a StatusNotifierItem with ksni — pure Rust over the session
   D-Bus, blocking API on its own thread, clicks forwarded on a channel.
+
+## Local activity
+
+Open **Local activity** from the tray or menu bar, press Ctrl-7 / Cmd-7, or run
+`FleetConsole --dashboard=activity`. Use the arrow keys to select Storage, CPU
+or GPU. Click the named action or press Enter. Escape requests cancellation
+before the change. The result shows the verified change and a receipt ID.
+A budget change is not a promise that system load went down.
+In Processes, type a name or PID to filter, press Escape to clear it,
+and use Tab or the sort button to switch between CPU and memory.
+
+Fleet Agent can only adjust its own opted-in Linux diagnostics
+(`fleet-agent benchmark cpu 30` or `fleet-agent benchmark gpu 30`), never
+another process, VM or service. The GPU run requires hardware GLES 3.
+`fleet-agent capture` saves a private process snapshot (including process
+names) and expanded working copy. Removing the copy keeps its compressed
+original. Rebuilding is available until the next capture.
+
+For the same controls over MCP, connect to `fleet-agent serve --resources`.
+Only `fleet_inspect`, `fleet_resolve` and `fleet_result` are exposed. Start
+with `{"resource":"storage"}`. The equivalent CLI is `fleet-agent inspect
+storage`. To approve, pass its exact `preview` object with `confirm` set to
+`true` to `fleet_resolve` or `fleet-agent resolve '<JSON>'`. Reuse that
+request ID on retries. Read `fleet-agent result ID` or call `fleet_result`
+with `{"requestId":"ID"}`. Only `verified` confirms the effect. If interrupted
+with a pending receipt, inspect again rather than assuming success.
+Keep both Linux executables side by side and use the same state root.
 
 Build:
 

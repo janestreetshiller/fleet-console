@@ -1672,8 +1672,15 @@ dependencies = [
 name = "fleet-agent"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "flate2",
  "fleet-proto",
+ "fleet-telemetry",
+ "glow",
  "hmac",
+ "khronos-egl",
+ "libc",
+ "ouros-adapter",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1694,6 +1701,7 @@ version = "1.3.0"
 dependencies = [
  "block",
  "cocoa 0.26.0",
+ "fleet-agent",
  "fleet-proto",
  "futures",
  "gpui",
