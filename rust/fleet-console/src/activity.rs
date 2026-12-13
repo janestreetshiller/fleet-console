@@ -13,12 +13,13 @@ use std::{
 };
 
 type Observation = Result<Issue, String>;
+const COUNT: usize = Resource::ALL.len();
 
 #[derive(Default)]
 pub struct Activity {
     selected: usize,
-    observations: Option<[Observation; 3]>,
-    results: [Option<Result<Receipt, String>>; 3],
+    observations: Option<[Observation; COUNT]>,
+    results: [Option<Result<Receipt, String>>; COUNT],
     pending: Option<Arc<AtomicBool>>,
     sampling: bool,
     sampled: Option<Instant>,
@@ -134,8 +135,8 @@ impl DashboardView {
         match event.keystroke.key.as_str() {
             "escape" => a.cancel(),
             _ if a.pending.is_some() => return,
-            "left" | "up" => a.selected = (a.selected + 2) % 3,
-            "right" | "down" | "tab" => a.selected = (a.selected + 1) % 3,
+            "left" | "up" => a.selected = (a.selected + COUNT - 1) % COUNT,
+            "right" | "down" | "tab" => a.selected = (a.selected + 1) % COUNT,
             "enter" | "space" => self.apply_selected(cx),
             _ => return,
         }
@@ -165,7 +166,13 @@ impl DashboardView {
             .p(px(22.))
             .rounded(px(10.));
         let mut tabs = div().flex().items_center().gap(px(6.));
-        for (i, label) in ["Storage", "CPU", "GPU"].into_iter().enumerate() {
+        for (i, kind) in Resource::ALL.into_iter().enumerate() {
+            let label = match kind {
+                Resource::Storage => "Storage",
+                Resource::Cpu => "CPU",
+                Resource::Gpu => "GPU",
+                Resource::AgentCache => "Agent output",
+            };
             let active = i == a.selected;
             tabs = tabs.child(
                 div()

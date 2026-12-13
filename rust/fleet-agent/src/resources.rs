@@ -1,4 +1,4 @@
-//! Local Fleet Agent policy. No shell, signals, controller mutations or model calls.
+//! Local Fleet Agent policy. Only the local CLI may launch a new workload.
 mod cache;
 #[cfg(target_os = "linux")]
 mod workload;
@@ -84,7 +84,10 @@ impl Agent {
                 .join("fleetconsole")
         };
         ensure!(base.is_absolute(), "Fleet state must be an absolute path");
-        let root = base.join("resources");
+        Self::private_dir(base.join("resources"))
+    }
+
+    fn private_dir(root: PathBuf) -> Result<Self> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -131,12 +134,14 @@ impl Agent {
     }
 
     fn observe(&self, resource: Resource) -> Result<Issue> {
-        if resource == Resource::Storage {
-            return self.storage();
+        match resource {
+            Resource::Storage => return self.storage(resource),
+            Resource::AgentCache => return self.output_dir()?.storage(resource),
+            _ => (),
         }
         #[cfg(target_os = "linux")]
         if let Some(job) = self.job(resource)? {
-            let mut issue = job.issue()?;
+            let mut issue = job.issue(self)?;
             if resource == Resource::Cpu {
                 issue.cause.push_str(&activity::contention());
             }
@@ -153,7 +158,7 @@ impl Agent {
                 Some(reading) => ("Graphics activity".into(), reading, "Device load or busiest visible render client. Shared memory is not a load reading."),
                 None => ("No GPU reading".into(), "Unavailable".into(), "This system exposes no supported device or render-client counters."),
             },
-            Resource::Storage => unreachable!(),
+            Resource::Storage | Resource::AgentCache => unreachable!(),
         };
         Ok(Issue {
             resource,
@@ -164,7 +169,12 @@ impl Agent {
             } else {
                 cause.into()
             },
-            effect: "Read only. No Fleet-owned workload has granted control.".into(),
+            effect: match resource {
+                Resource::Cpu if cfg!(target_os = "linux") =>
+                    "Read only. To give Fleet control, start a new job with fleet-agent run --grant-cpu 60 -- COMMAND.",
+                Resource::Gpu => "Read only. Fleet can change only its own test renderer’s frame rate.",
+                _ => "Read only. No Fleet-owned workload has granted control.",
+            }.into(),
             preview: None,
         })
     }
@@ -220,6 +230,7 @@ impl Agent {
             record.status = "failed".into();
             let after = match r.resource {
                 Resource::Storage => self.change_cache(r)?,
+                Resource::AgentCache => self.output_dir()?.change_cache(r)?,
                 #[cfg(target_os = "linux")]
                 _ => self.change_budget(r)?,
                 #[cfg(not(target_os = "linux"))]
@@ -242,7 +253,7 @@ impl Agent {
 
     pub fn benchmark(&self, resource: Resource, seconds: u64) -> Result<serde_json::Value> {
         ensure!(
-            resource != Resource::Storage && (1..=300).contains(&seconds),
+            matches!(resource, Resource::Cpu | Resource::Gpu) && (1..=300).contains(&seconds),
             "Use cpu or gpu and 1–300 seconds"
         );
         #[cfg(target_os = "linux")]

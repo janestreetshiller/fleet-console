@@ -8,15 +8,18 @@ pub enum Resource {
     Storage,
     Cpu,
     Gpu,
+    #[serde(rename = "agent-cache")]
+    AgentCache,
 }
 
 impl Resource {
-    pub const ALL: [Self; 3] = [Self::Storage, Self::Cpu, Self::Gpu];
+    pub const ALL: [Self; 4] = [Self::Storage, Self::Cpu, Self::Gpu, Self::AgentCache];
     pub fn name(self) -> &'static str {
         match self {
             Self::Storage => "storage",
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
+            Self::AgentCache => "agent-cache",
         }
     }
 }
@@ -89,10 +92,10 @@ pub trait FleetActions {
 pub const NAMES: [&str; 3] = ["fleet_inspect", "fleet_resolve", "fleet_result"];
 
 pub fn tools() -> Value {
-    let resource = json!({"type":"string", "enum":["storage","cpu","gpu"]});
+    let resource = json!({"type":"string", "enum":Resource::ALL});
     let id = json!({"type":"string", "pattern":"^[a-zA-Z0-9_-]{1,80}$"});
     json!([{
-        "name": NAMES[0], "description":"Inspect local pressure. A null preview means observation only. No changes.",
+        "name": NAMES[0], "description":"Inspect CPU (including an opted-in agent run), GPU, capture storage or agent-cache (verified output copy). A null preview means observation only. No changes.",
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"resource":resource},"required":["resource"]}
     }, {
         "name": NAMES[1], "description":"Apply one approved Fleet preview. Keep its requestId for retries. Only verified status confirms a change.",

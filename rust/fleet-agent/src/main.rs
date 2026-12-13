@@ -12,7 +12,10 @@ const USAGE: &str = "fleet-agent — the FleetConsole resident operations agent
 USAGE:
     fleet-agent serve                    MCP stdio server (JSON-RPC 2.0)
     fleet-agent serve --resources        only fleet_inspect, fleet_resolve and fleet_result
-    fleet-agent inspect storage|cpu|gpu  local reading and exact action preview
+    fleet-agent inspect storage|cpu|gpu|agent-cache  local reading and exact action preview
+    fleet-agent run --grant-cpu SEC [--cache-output] -- COMMAND [ARG ...]
+        Run a new noninteractive Linux job for up to 1–86400 s (systemd user scope).
+        Allow CPU limit/restore. Optionally archive successful, non-sensitive stdout (≤8 MiB).
     fleet-agent resolve '<JSON>'         apply that preview with confirm=true
     fleet-agent result REQUEST_ID        read a saved receipt
     fleet-agent capture                  save a private process snapshot and expanded copy
@@ -33,6 +36,21 @@ ENVIRONMENT:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        #[cfg(target_os = "linux")]
+        Some("run" | "__run-guard") => match Agent::local()
+            .and_then(|agent| agent.run(&args[1..], args[0] == "__run-guard"))
+        {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("fleet-agent: {error:#}");
+                ExitCode::FAILURE
+            }
+        },
+        #[cfg(not(target_os = "linux"))]
+        Some("run") => {
+            eprintln!("Agent CPU control requires a Linux user systemd scope.");
+            ExitCode::FAILURE
+        },
         Some("serve") if args.len() == 1 => cmd_serve(false),
         Some("serve") if args[1..] == ["--resources"] => cmd_serve(true),
         Some("inspect" | "resolve" | "result" | "capture" | "benchmark") => {

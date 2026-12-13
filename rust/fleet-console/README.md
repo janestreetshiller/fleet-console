@@ -111,16 +111,37 @@ Platform bridges, kept as small as the platforms allow:
 ## Local activity
 
 Open **Local activity** from the tray or menu bar, press Ctrl-7 / Cmd-7, or run
-`FleetConsole --dashboard=activity`. Use the arrow keys to select Storage, CPU
-or GPU. Click the named action or press Enter. Escape requests cancellation
+`FleetConsole --dashboard=activity`. Use the arrow keys to select Storage, CPU,
+GPU or Agent output. Click the named action or press Enter. Escape requests cancellation
 before the change. The result shows the verified change and a receipt ID.
 A budget change is not a promise that system load went down.
 In Processes, type a name or PID to filter, press Escape to clear it,
 and use Tab or the sort button to switch between CPU and memory.
 
-Fleet Agent can only adjust its own opted-in Linux diagnostics
-(`fleet-agent benchmark cpu 30` or `fleet-agent benchmark gpu 30`), never
-another process, VM or service. The GPU run requires hardware GLES 3.
+On Linux, start a **new** foreground job with `fleet-agent run --grant-cpu
+600 -- /path/to/agent ARG ...`. The number is the deadline in seconds
+(1–86400). Use a noninteractive command: pipes (including MCP stdio) and
+files pass through, but the job cannot read from your terminal. Arguments
+are passed literally. For example, an MCP client can launch
+`fleet-agent run --grant-cpu 600 -- fleet-agent serve --resources`. This requires
+a systemd user session and writable cgroup v2 CPU control. It is not a sandbox.
+Run only programs you trust. Only one CPU grant can be active per state root.
+
+In CPU, **Limit CPU time** gives the job and its children a combined 20% of
+one core. Restore removes that limit. If the supervising CLI dies, a separate
+guardian restores the budget; the job still has its deadline. Fleet cannot
+attach to an existing PID, change the GPU policy of an agent, or launch a
+command through MCP. The diagnostic commands `fleet-agent benchmark cpu 30`
+and `fleet-agent benchmark gpu 30` remain available. Only the hardware GLES 3
+test renderer grants frame-rate control.
+
+For non-sensitive output, put `--cache-output` before `--`. After a successful
+run, Fleet saves nonempty stdout (up to 8 MiB) as a private gzip archive and
+an expanded copy. **Agent output** (`fleet-agent inspect agent-cache`) can
+remove or rebuild that copy. Remove it before saving another run. Older
+archives stay on disk; only the latest is offered for rebuild. Fleet never
+removes the job's own files or accepts a cache path.
+
 `fleet-agent capture` saves a private process snapshot (including process
 names) and expanded working copy. Removing the copy keeps its compressed
 original. Rebuilding is available until the next capture.
@@ -138,7 +159,7 @@ Keep both Linux executables side by side and use the same state root.
 Build:
 
 - macOS: `scripts/build-macos-app.sh` (builds and assembles the .app).
-- Linux: `cargo build --release -p fleet-console` in `rust/`, then run
+- Linux: `cargo build --locked --release -p fleet-console -p fleet-agent --bins` in `rust/`, then run
   `target/release/FleetConsole` inside the desktop session.
 
 Run `Scripts/verify-rust-clients.sh` from the repository root for the

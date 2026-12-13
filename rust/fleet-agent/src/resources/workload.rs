@@ -13,6 +13,20 @@ use std::{
 };
 
 mod render;
+mod run;
+
+#[derive(Serialize, Deserialize)]
+struct Run {
+    pid: u32,
+    scope: String,
+    start: u64,
+}
+
+impl Run {
+    fn target(&self, supervisor: &str) -> String {
+        format!("{supervisor}:{}:{}:{}", self.scope, self.pid, self.start)
+    }
+}
 
 fn address(agent: &Agent, resource: Resource) -> Result<SocketAddr> {
     let m = agent.root.metadata()?;
@@ -49,14 +63,18 @@ fn peer(socket: &UnixStream) -> Result<u32> {
     Ok(cred.pid as u32)
 }
 
-fn identity(pid: u32, resource: Resource) -> Result<String> {
-    let proc = PathBuf::from(format!("/proc/{pid}"));
+fn start_ticks(proc: &Path) -> Result<u64> {
     let stat = fs::read_to_string(proc.join("stat"))?;
-    let start = stat
+    Ok(stat
         .rsplit_once(')')
         .and_then(|(_, s)| s.split_whitespace().nth(19))
         .context("No process start ticks")?
-        .parse::<u64>()?;
+        .parse::<u64>()?)
+}
+
+fn identity(pid: u32, resource: Resource) -> Result<String> {
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    let start = start_ticks(&proc)?;
     let exe = proc.join("exe").metadata()?;
     let own = env::current_exe()?;
     let binary = if own.file_name().is_some_and(|s| s == "FleetConsole") {
@@ -89,6 +107,8 @@ struct State {
     active_us: u64,
     limited: bool,
     device: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<Run>,
 }
 
 pub(super) struct Job {
@@ -117,7 +137,35 @@ impl Job {
             _ => unreachable!(),
         }
     }
-    pub(super) fn issue(&self) -> Result<Issue> {
+    pub(super) fn issue(&self, agent: &Agent) -> Result<Issue> {
+        if let Some(run) = &self.state.run {
+            let start = Instant::now();
+            std::thread::sleep(Duration::from_millis(250));
+            let sample = agent.job(self.resource)?.context("Agent ended")?;
+            ensure!(
+                sample.target == self.target && sample.state.revision == self.state.revision,
+                "Agent changed while sampling"
+            );
+            let cpu = sample.state.active_us.saturating_sub(self.state.active_us) as f64
+                / start.elapsed().as_secs_f64()
+                / 10_000.;
+            let (policy, effect) = if self.state.limited {
+                (
+                    "20% of one core",
+                    "Remove Fleet’s CPU limit. The job keeps its original deadline.",
+                )
+            } else {
+                ("No Fleet limit", "Limit this job and its children to 20% of one core. Other jobs keep their settings.")
+            };
+            return Ok(Issue {
+                resource: self.resource,
+                title: format!("{} · PID {}", self.state.device, run.pid),
+                reading: format!("{cpu:.1}% CPU · {policy}"),
+                cause: "This agent run granted CPU control. Fleet restores the original budget if its supervisor exits.".into(),
+                effect: effect.into(),
+                preview: Some(preview(self.resource, self.target.clone(), self.state.revision.to_string(), self.grant())),
+            });
+        }
         let (label, reading, effect) = if self.resource == Resource::Cpu {
             let rows = activity::processes();
             let row = rows
@@ -179,7 +227,13 @@ impl Agent {
         let pid = peer(&socket)?;
         let target = identity(pid, resource)?;
         if let Some(r) = change {
-            ensure!(r.target == target, "Stale workload identity");
+            ensure!(
+                r.target == target
+                    || r.target
+                        .strip_prefix(&target)
+                        .is_some_and(|s| s.starts_with(':')),
+                "Stale workload identity"
+            );
         }
         serde_json::to_writer(&socket, &change)?;
         socket.shutdown(std::net::Shutdown::Write)?;
@@ -188,6 +242,10 @@ impl Agent {
             identity(pid, resource)? == target,
             "Workload exited or changed"
         );
+        let target = match &state.run {
+            Some(run) => run.target(&target),
+            None => target,
+        };
         Ok(Some(Job {
             pid,
             target,
@@ -204,7 +262,7 @@ impl Agent {
             .context("Workload ended before change")?;
         // Sample the same OS counters used for the preview, then independently
         // reconnect to verify both the active policy and forward progress.
-        let observed = started.issue()?;
+        let observed = started.issue(self)?;
         let check = self
             .job(r.resource)?
             .context("Workload ended before verification")?;
@@ -218,18 +276,28 @@ impl Agent {
                 && check.grant() != r.grant
                 && check.state.revision == started.state.revision
                 && check.state.limited == started.state.limited
-                && check.state.units > started.state.units,
+                // Idle agents may be waiting for input. The guardian reads the
+                // pinned kernel quota on every exchange, not a cached policy.
+                && (check.state.run.is_some() || check.state.units > started.state.units),
             "Budget or workload progress not verified"
         );
         Ok(observed.reading)
     }
 }
 
-fn respond(mut socket: UnixStream, job: &mut Job, agent: &Agent) -> Result<()> {
+fn respond(
+    mut socket: UnixStream,
+    job: &mut Job,
+    agent: &Agent,
+    mut scope: Option<&mut run::Scope>,
+) -> Result<()> {
     peer(&socket)?;
     socket.set_read_timeout(Some(Duration::from_millis(250)))?;
     socket.set_write_timeout(Some(Duration::from_millis(250)))?;
     let change: Option<Request> = serde_json::from_reader((&mut socket).take(2048))?;
+    if let Some(scope) = scope.as_deref_mut() {
+        job.state.active_us = scope.sample(job)?;
+    }
     if let Some(r) = change {
         let reservation = agent.read_receipt(&r.request_id)?;
         ensure!(
@@ -242,6 +310,9 @@ fn respond(mut socket: UnixStream, job: &mut Job, agent: &Agent) -> Result<()> {
                 && r.grant == job.grant(),
             "Invalid work grant"
         );
+        if let Some(scope) = scope {
+            scope.apply(job)?;
+        }
         job.state.limited = !job.state.limited;
         job.state.revision += 1;
     }
@@ -276,6 +347,7 @@ pub(super) fn benchmark(
             active_us: 0,
             limited: false,
             device,
+            run: None,
         },
     };
     let data = [0x5au8; 16384];
@@ -285,7 +357,7 @@ pub(super) fn benchmark(
     while Instant::now() < end {
         match listener.accept() {
             Ok((socket, _)) => {
-                let _ = respond(socket, &mut job, agent);
+                let _ = respond(socket, &mut job, agent, None);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
             Err(e) => bail!(e),
