@@ -170,6 +170,10 @@ impl Agent {
                 cause.into()
             },
             effect: match resource {
+                Resource::Cpu if cfg!(target_os = "macos") =>
+                    "Read only. Fleet can’t adjust CPU time on macOS.",
+                Resource::Gpu if cfg!(target_os = "macos") =>
+                    "Read only. Fleet can’t adjust GPU workloads on macOS.",
                 Resource::Cpu if cfg!(target_os = "linux") =>
                     "Read only. To give Fleet control, start a new job with fleet-agent run --grant-cpu 60 -- COMMAND.",
                 Resource::Gpu => "Read only. Fleet can change only its own test renderer’s frame rate.",
