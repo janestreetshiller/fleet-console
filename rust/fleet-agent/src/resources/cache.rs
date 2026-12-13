@@ -142,7 +142,11 @@ impl Agent {
                 title: "No saved agent output".into(),
                 reading: "0 B cached".into(),
                 cause: "Fleet saves output only when you ask it to.".into(),
-                effect: "Use fleet-agent run --grant-cpu 60 --cache-output -- COMMAND for non-sensitive output.".into(),
+                effect: if cfg!(target_os = "macos") {
+                    "Read only. Saving new agent output requires Linux."
+                } else {
+                    "Use fleet-agent run --grant-cpu 60 --cache-output -- COMMAND for non-sensitive output."
+                }.into(),
                 preview: None,
             });
         }
