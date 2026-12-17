@@ -504,6 +504,7 @@ fn apply_sample(sample: Sample, cx: &mut App) {
     refresh_self_device(cx);
     push_shell_state(cx);
     push_dashboard(cx);
+    write_bar_status(cx);
     if let Some(handle) = cx.global::<Shell>().popover {
         let sample = cx.global::<Shell>().sample.clone();
         let _ = handle.update(cx, |view, _, view_cx| {
@@ -561,6 +562,7 @@ fn apply_connection(connected: bool, cx: &mut App) {
     push_shell_state(cx);
     push_popover_status(cx);
     push_dashboard(cx);
+    write_bar_status(cx);
 }
 
 fn open_config_path(cx: &App, edit: bool) {
@@ -729,6 +731,46 @@ fn apply_launch_services(rows: Vec<LaunchRow>, cx: &mut App) {
     push_dashboard(cx);
 }
 
+/// The bar-status file the Omarchy bar plugin reads: one small JSON document
+/// per state change, written atomically with owner-only mode.
+fn write_bar_status(cx: &App) {
+    let shell = cx.global::<Shell>();
+    let path = bar_status_path(&shell.config_path);
+    let devices = shell.devices.len();
+    let reachable = shell
+        .devices
+        .iter()
+        .filter(|d| d.state == devices::DeviceState::Ok)
+        .count();
+    let awaiting = match (&shell.connected, &shell.view) {
+        (true, Some(view)) => view.awaiting_reply_count,
+        _ => 0,
+    };
+    let document = serde_json::json!({
+        "cpu": shell.meters.cpu,
+        "ram": shell.meters.ram,
+        "disk": shell.meters.disk,
+        "connected": shell.connected,
+        "devices": devices,
+        "reachable": reachable,
+        "awaiting": awaiting,
+    });
+    let bytes = serde_json::to_vec(&document).expect("bar status serialization cannot fail");
+    std::thread::spawn(move || {
+        if let Err(error) = config::write_atomically(&path, &bytes) {
+            eprintln!("FleetConsole: could not write bar status: {error}");
+        }
+    });
+}
+
+fn bar_status_path(paths: &ConfigPath) -> std::path::PathBuf {
+    paths
+        .file()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("bar-status.json")
+}
+
 /// Rebuilds the device status list from the current config, preserving the
 /// latest probe evidence for devices that are still configured.
 fn reconcile_devices(cx: &mut App) {
@@ -792,6 +834,7 @@ fn apply_device_probe(status: DeviceStatus, cx: &mut App) {
     shell.devices = Arc::new(devices);
     drop(shell);
     push_dashboard(cx);
+    write_bar_status(cx);
 }
 
 /// Installs the restricted key or copies the helper binary to one device.
@@ -1200,6 +1243,162 @@ fn dashboard_launch_module<'a>(
         .or_else(|| (dashboard_env == Some("1")).then_some(Module::Overview))
 }
 
+#[cfg(target_os = "linux")]
+mod linux_handoff {
+    //! A second launch hands its dashboard request to the resident instance
+    //! through a pid file, a handoff file and SIGUSR1 over a self-pipe, so a
+    //! bar plugin can open the dashboard without starting a second tray.
+
+    use super::{dashboard_launch_module, Module, ShellEvent};
+    use std::io;
+    use futures::channel::mpsc::UnboundedSender;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
+
+    pub fn pid_file() -> Option<std::path::PathBuf> {
+        let root = std::env::var_os(fleet_proto::STATE_ROOT_VARIABLE)
+            .filter(|root| !root.is_empty())
+            .map_or_else(
+                || {
+                    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                        .filter(|runtime| !runtime.is_empty())
+                        .map(std::path::PathBuf::from)?;
+                    Some(runtime.join("fleetconsole"))
+                },
+                |root| {
+                    Some(
+                        std::path::PathBuf::from(root)
+                            .join("Library/Application Support/FleetConsole"),
+                    )
+                },
+            )?;
+        Some(root.join("fleet.pid"))
+    }
+
+    pub fn handoff_file() -> Option<std::path::PathBuf> {
+        Some(pid_file()?.with_extension("handoff"))
+    }
+
+    extern "C" fn on_usr1(_signal: libc::c_int) {
+        let byte: u8 = 1;
+        let write = PIPE_WRITE.load(Ordering::Relaxed);
+        if write >= 0 {
+            unsafe {
+                let _ = libc::write(write, &byte as *const u8 as *const libc::c_void, 1);
+            }
+        }
+    }
+
+    /// Registers the handler and forwards signals to the event loop.
+    pub fn spawn_signal_forwarder(tx: UnboundedSender<ShellEvent>) -> std::io::Result<()> {
+        use std::io::Read;
+        let (mut reader, writer) = UnixStream::pair()?;
+        use std::os::fd::AsRawFd;
+        PIPE_WRITE.store(writer.as_raw_fd(), Ordering::Relaxed);
+        // The write end must stay open for the process lifetime: the signal
+        // handler writes to this fd. Forget it instead of dropping.
+        std::mem::forget(writer);
+        let handler = libc::sigaction {
+            sa_sigaction: on_usr1 as usize,
+            sa_mask: unsafe { std::mem::zeroed() },
+            sa_flags: libc::SA_RESTART,
+            sa_restorer: None,
+        };
+        let result = unsafe { libc::sigaction(libc::SIGUSR1, &handler, std::ptr::null_mut()) };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        std::thread::spawn(move || {
+            let mut byte = [0u8; 1];
+            loop {
+                if reader.read_exact(&mut byte).is_err() {
+                    eprintln!("FleetConsole: handoff pipe closed");
+                    return;
+                }
+                eprintln!("FleetConsole: handoff signal received");
+                let module = std::fs::read_to_string(handoff_file().unwrap_or_default().as_path())
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Handoff>(&text).ok())
+                    .and_then(|handoff| handoff.module)
+                    .and_then(|route| {
+                        let flag = format!("--dashboard={route}");
+                        dashboard_launch_module([flag.as_str()], None)
+                    })
+                    .unwrap_or(Module::Overview);
+                if tx.unbounded_send(ShellEvent::ShowModule(module)).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Handoff {
+        module: Option<String>,
+    }
+
+    /// A second launch forwards its request and exits. Returns true when this
+    /// process was not the first.
+    pub fn forward_or_exit(args: &[String], pid_file: &std::path::Path) -> bool {
+        let contents = match std::fs::read_to_string(pid_file) {
+            Ok(contents) => contents,
+            Err(_) => return false,
+        };
+        let pid = contents.trim().parse::<i32>().unwrap_or(0);
+        if pid <= 1 || pid == std::process::id() as i32 {
+            return false;
+        }
+        let alive = std::path::Path::new(&format!("/proc/{pid}/cmdline")).exists()
+            && std::fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                .map(|cmdline| cmdline.contains("FleetConsole"))
+                .unwrap_or(false);
+        if !alive {
+            return false;
+        }
+        let module = dashboard_launch_module(
+            args.iter().map(String::as_str),
+            std::env::var("FLEETCONSOLE_DASHBOARD").as_deref().ok(),
+        );
+        if let Some(handoff) = handoff_file() {
+            let _ = std::fs::write(&handoff, format!("{{\"module\":\"{}\"}}\n", module_name(module)));
+        }
+        let sent = unsafe { libc::kill(pid, libc::SIGUSR1) } == 0;
+        if sent {
+            eprintln!("FleetConsole: dashboard handoff to pid {pid}");
+            std::process::exit(0);
+        }
+        false
+    }
+
+    fn module_name(module: Option<Module>) -> &'static str {
+        match module {
+            Some(Module::Processes) => "processes",
+            Some(Module::Devices) => "devices",
+            Some(Module::Storage) => "storage",
+            Some(Module::Services) => "services",
+            Some(Module::Events) => "events",
+            Some(Module::LaunchServices) => "launch",
+            Some(Module::Activity) => "activity",
+            _ => "overview",
+        }
+    }
+
+    /// Records this instance's pid for later handoffs.
+    pub fn publish_pid(pid_file: &std::path::Path) {
+        if let Some(parent) = pid_file.parent() {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+        }
+        let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
+    }
+
+}
+
+
 fn set_app_menus(cx: &mut App, sections: MenuSections) {
     let mut view_items = vec![
         MenuItem::action("Open Dashboard", OpenDashboard),
@@ -1285,6 +1484,13 @@ fn main() {
     );
 
     let (tx, rx) = unbounded::<ShellEvent>();
+    #[cfg(target_os = "linux")]
+    {
+        // A second launch hands its request to the resident instance.
+        if let Some(pid_file) = linux_handoff::pid_file() {
+            linux_handoff::forward_or_exit(&args, &pid_file);
+        }
+    }
     #[cfg(target_os = "macos")]
     let launch = mac_launch::Launch::new(&args);
     #[cfg(target_os = "macos")]
@@ -1292,6 +1498,14 @@ fn main() {
     #[cfg(target_os = "macos")]
     if launch.handoff(dashboard_at_launch) {
         return;
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Some(pid_file) = linux_handoff::pid_file() {
+        linux_handoff::publish_pid(&pid_file);
+        if let Err(error) = linux_handoff::spawn_signal_forwarder(tx.clone()) {
+            eprintln!("FleetConsole: no second-launch handoff: {error}");
+        }
     }
 
     Application::new().run(move |cx: &mut App| {

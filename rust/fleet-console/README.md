@@ -83,6 +83,18 @@ What exists in this scaffold:
   Overview labels retained snapshots when live evidence is unavailable.
   Live evidence expires after three controller ticks, measured from each
   observation.
+- The Omarchy bar plugin (`omarchy-plugin/`): a bar widget that mirrors
+  the tray app's meters. The app rewrites `bar-status.json` (0600,
+  atomic) in the state directory on every sample and snapshot; the
+  widget reads it with a file watcher and shows CPU/RAM glyphs, the
+  device fleet count in the tooltip, the urgent color while an agent
+  awaits an answer, and a dimmed label while the controller is offline.
+  Click runs `FleetConsole --dashboard=…`; a second launch hands the
+  request to the resident instance over SIGUSR1 (pid file plus handoff
+  file under `$XDG_RUNTIME_DIR/fleetconsole/`), so exactly one instance
+  holds the tray. Install with `omarchy plugin validate` +
+  `omarchy bar put algorithm.fleet --section right`; the widget ships
+  i18n strings and follows the shell language.
 - Configuration: **Edit Configuration** opens the installed `config.json`
   in an editor; **Reveal Logs** opens the installed log folder. On macOS
   these are under `~/Library/Application Support/FleetConsole` and

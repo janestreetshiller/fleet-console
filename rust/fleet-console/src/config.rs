@@ -295,10 +295,10 @@ pub(crate) fn save_config_edit(
     write_atomically(path, &serialized)
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let temporary = directory.join(format!(
-        ".config-{}-{}.tmp",
+        ".status-{}-{}.tmp",
         std::process::id(),
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
     ));

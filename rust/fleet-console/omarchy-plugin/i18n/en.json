@@ -1,0 +1,14 @@
+{
+  "waiting": "FleetConsole — waiting for the first sample",
+  "connected": "Fleet connected",
+  "offline": "Controller offline",
+  "devices": {
+    "one": "%1 device, %2 reachable",
+    "other": "%1 devices, %2 reachable"
+  },
+  "awaiting": {
+    "one": "%1 agent awaiting your answer",
+    "other": "%1 agents awaiting your answer"
+  },
+  "disk": "disk"
+}
