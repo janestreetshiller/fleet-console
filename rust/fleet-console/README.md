@@ -32,13 +32,43 @@ What exists in this scaffold:
   gauges, Disk cell grid, Network rate bars), a Dashboard button, and
   Quit; a Quit item also sits in the tray menu (Linux) / right-click
   menu (macOS), and on Cmd-Q / Ctrl-Q.
-- Dashboard (`src/dashboard.rs`): seven tabs — Overview, Processes,
-  Storage, Services, Events, Launch Services and Local activity. Click a tab,
-  cycle with Ctrl-Tab / Ctrl-Shift-Tab, or use Ctrl-1 to Ctrl-7 (also Cmd
-  on macOS). Overview, Services, and Events render the controller
+- Dashboard (`src/dashboard.rs`): eight tabs — Overview, Processes,
+  Devices, Storage, Services, Events, Launch Services and Local activity.
+  Click a tab, cycle with Ctrl-Tab / Ctrl-Shift-Tab, or use Ctrl-1 to Ctrl-8
+  (also Cmd on macOS). Overview, Services, and Events render the controller
   snapshot; Processes shows the top local processes from a configurable
-  sampler (4 seconds by default); Storage lists mounted disks; Launch Services
-  reads `launchctl list` (macOS) or `systemctl --user` (Linux).
+  sampler (4 seconds by default) with per-process charts and the group
+  ontology; Devices lists the fleet with a map per device; Storage lists
+  mounted disks; Launch Services reads `launchctl list` (macOS) or
+  `systemctl --user` (Linux).
+- Process charts (`src/process_history.rs`, `src/charts.rs`): every
+  sampler frame lands in a bounded rolling history. Select a process
+  (click a row or press ↓ / ↑) to open its detail card: live CPU percent
+  and memory footprint area charts over the last 120 samples, current and
+  peak memory, and an **Assign to** row that files the process into a
+  group. Each list row carries a live sparkline colored by its group.
+- Group ontology (`src/groups.rs`): groups are named buckets of substring
+  patterns over process names (case-insensitive). Press F2 on Processes
+  (or **Group ontology…**) to open the editor; Enter saves a row and
+  **Apply & save** writes `ui.groups` back into config.json atomically.
+  Group colors are stable, the chips row shows live per-group process
+  counts, CPU and memory totals, and clicking a chip filters the list.
+  Unmatched processes collect under **Other**.
+- Fleet devices (`src/devices.rs`, `src/devices_panel.rs`, crate
+  `fleet-helper`): the Devices tab lists every configured computer — the
+  local machine live from the sampler, remote machines probed over SSH
+  through the read-only `fleet-helper` collector (new crate, prints one
+  JSON document, accepts no other arguments). Selecting a device shows its
+  own map view (processes colored by group, listeners linked by process
+  id) plus pairing: **Generate device key…** creates an ed25519 keypair
+  under the state root (private half 0600 in a 0700 directory, never read
+  or displayed), **Install key** appends a forced-command authorized_keys
+  line that can only run `fleet-helper --json` with all forwarding and
+  pty disabled, and **Copy helper binary** stages the collector over scp.
+  SSH runs in BatchMode with a connect timeout, `IdentitiesOnly` and
+  sanitized arguments; probes are bounded by a wall-clock timeout.
+  **Link a device…** (or F2 on Devices) saves the device into
+  config.json.
 - Overview's native **Agent awareness map** separates recorded owners,
   registered services, verified process group leaders, observed group
   listeners, and unlinked detected sessions. Drag empty space to pan,

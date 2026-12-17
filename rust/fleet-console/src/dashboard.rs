@@ -6,6 +6,7 @@ use gpui::{
     ParentElement, PathBuilder, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Window,
 };
+use gpui::prelude::FluentBuilder as _;
 
 use crate::awareness_layout::{Layout, CARD_HEIGHT, CARD_WIDTH, COLUMN_GAP, ROW_GAP};
 use crate::quickview::fmt_bytes;
@@ -21,13 +22,15 @@ pub enum Module {
     Services,
     Events,
     LaunchServices,
+    Devices,
 }
 
 impl Module {
-    pub fn all() -> [Module; 7] {
+    pub fn all() -> [Module; 8] {
         [
             Module::Overview,
             Module::Processes,
+            Module::Devices,
             Module::Storage,
             Module::Services,
             Module::Events,
@@ -41,6 +44,7 @@ impl Module {
             Module::Activity => "Local activity",
             Module::Overview => "Overview",
             Module::Processes => "Processes",
+            Module::Devices => "Devices",
             Module::Storage => "Storage",
             Module::Services => "Services",
             Module::Events => "Events",
@@ -53,6 +57,7 @@ impl Module {
             Module::Activity => "Local activity",
             Module::Overview => "Agent awareness",
             Module::Processes => "Processes",
+            Module::Devices => "Fleet devices",
             Module::Storage => "Storage",
             Module::Services => "Operations",
             Module::Events => "Events",
@@ -152,6 +157,30 @@ pub struct DashboardView {
     pub scroll: ScrollHandle,
     pub(crate) snapshot: Option<Arc<Snapshot>>,
     pub(crate) topology: Option<TopologyCache>,
+    // Process charts and group ontology
+    pub history: Arc<std::sync::Mutex<crate::process_history::History>>,
+    pub groups: Arc<Vec<crate::config::GroupDef>>,
+    pub process_selected: Option<(u32, String)>,
+    pub group_filter: Option<String>,
+    pub groups_editor_open: bool,
+    pub group_edit_index: Option<usize>,
+    pub group_form_field: usize,
+    pub group_draft_name: String,
+    pub group_draft_patterns: String,
+    // Fleet devices
+    pub devices: Arc<Vec<crate::devices::DeviceStatus>>,
+    pub device_selected: Option<String>,
+    pub device_form_open: bool,
+    pub device_form_edit: Option<usize>,
+    pub device_draft_id: String,
+    pub device_draft_name: String,
+    pub device_draft_host: String,
+    pub device_draft_user: String,
+    pub device_draft_helper: String,
+    pub device_form_field: usize,
+    pub pair_generated: bool,
+    pub pair_confirm: bool,
+    pub pair_result: Option<Result<String, String>>,
 }
 
 pub(crate) struct TopologyCache {
@@ -251,11 +280,41 @@ fn edge_style(kind: TopologyEdgeKind) -> usize {
     }
 }
 
-fn map_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn map_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
     div().id(id).px(px(8.0)).py(px(4.0)).rounded(px(5.0))
         .text_size(px(12.0)).bg(rgb(0x30353F))
         .hover(|style| style.bg(rgb(0x414A5C)))
-        .cursor_pointer().child(label)
+        .cursor_pointer().child(label.into())
+}
+
+/// A draft text field rendered as a rounded box with a caret when focused.
+/// Actual typing is routed through the dashboard key handler.
+pub fn field_box(
+    id: impl Into<SharedString>,
+    value: &str,
+    focused: bool,
+    ink: impl Into<gpui::Hsla>,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let label = if value.is_empty() && focused {
+        "…".to_string()
+    } else {
+        value.to_string()
+    };
+    let mut field = div().id(id).h(px(26.0)).flex().items_center().px(px(8.0))
+        .flex_1().min_w(px(220.0)).max_w(px(560.0))        .rounded(px(6.0)).text_size(px(12.0)).text_color(ink.into())
+        .bg(rgb(0x1B1F29)).border_1()
+        .border_color(rgb(if focused { 0x8FC6FF } else { 0x3A4152 }))
+        .cursor_pointer()
+        .child(label);
+    if focused {
+        field = field.child(div().ml(px(2.0)).w(px(1.0)).h(px(14.0)).bg(rgb(0x8FC6FF)));
+    }
+    field
 }
 
 fn map_edges(map: Rc<TopologyMap>, camera: MapCamera, selected: Option<usize>) -> impl IntoElement {
@@ -301,7 +360,7 @@ fn map_edges(map: Rc<TopologyMap>, camera: MapCamera, selected: Option<usize>) -
     ).absolute().top_0().left_0().size_full()
 }
 
-fn now_seconds() -> f64 {
+pub(crate) fn now_seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |age| age.as_secs_f64())
 }
 
@@ -699,14 +758,7 @@ impl DashboardView {
     }
 
     fn processes(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
-        let query = &self.process_filter;
-        let mut rows: Vec<_> = self.processes.iter().enumerate().filter_map(|(index, p)| {
-            (query.is_empty() || p.name.to_lowercase().contains(query)
-                || p.pid.to_string().starts_with(query)).then_some(index)
-        }).collect();
-        if self.memory_first {
-            rows.sort_unstable_by_key(|i| std::cmp::Reverse(self.processes[*i].mem_bytes));
-        }
+        let rows = self.filtered_rows();
         let mut body = div().flex().flex_col().gap(px(10.0));
         let sort = if self.memory_first { "Sort by CPU" } else { "Sort by memory" };
         let mut tools = div().flex().gap(px(14.0)).items_center()
@@ -714,19 +766,38 @@ impl DashboardView {
                 view.memory_first = !view.memory_first;
                 cx.notify();
             })))
-            .child(div().text_size(px(13.0)).child(if query.is_empty() {
-                "Tab to sort  ·  Type a name or PID to filter".into()
-            } else { format!("Filter: {query}  ·  Matches: {}", rows.len()) }));
-        if !query.is_empty() {
+            .child(map_button("group-ontology", "Group ontology…").on_click(cx.listener(|view, _, _, cx| {
+                view.groups_editor_open = !view.groups_editor_open;
+                if view.groups_editor_open {
+                    view.prepare_groups_editor();
+                }
+                cx.notify();
+            })))
+            .child(div().text_size(px(13.0)).child(if self.process_filter.is_empty() {
+                "Type a name or PID to filter  ·  ↓ ↑ select a row".into()
+            } else { format!("Filter: {}  ·  Matches: {}", self.process_filter, rows.len()) }));
+        if !self.process_filter.is_empty() {
             tools = tools.child(map_button("process-clear", "Clear   Esc").on_click(cx.listener(|view, _, _, cx| {
                 view.process_filter.clear();
                 cx.notify();
             })));
         }
-        body = body.child(self.process_budget(cx)).child(tools).child(div().flex()
+        if let Some(group) = &self.group_filter {
+            tools = tools.child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3))
+                .child(format!("Group: {group}")));
+        }
+        body = body.child(tools).child(self.process_budget(cx)).child(self.group_chips(cx));
+        if self.groups_editor_open {
+            return body.child(self.groups_editor(cx));
+        }
+        if let Some(selected) = self.process_selected.as_ref().map(|(pid, name)| (*pid, name.clone())) {
+            body = body.child(self.process_detail(&selected, cx));
+        }
+        body = body.child(div().flex()
             .child(cell("PID".into(), 88., 0xBDBBB6))
             .child(cell("Process".into(), 230., 0xBDBBB6))
-            .child(cell("UID".into(), 74., 0xBDBBB6))
+            .child(cell("Group".into(), 110., 0xBDBBB6))
+            .child(cell("CPU history".into(), 150., 0xBDBBB6))
             .child(cell("Running".into(), 100., 0xBDBBB6))
             .child(cell(if self.memory_first {"CPU"} else {"CPU ↓"}.into(), 88., 0xBDBBB6))
             .child(cell(if self.memory_first {"Memory ↓"} else {"Memory"}.into(), 100., 0xBDBBB6)));
@@ -734,27 +805,288 @@ impl DashboardView {
             return body.child(if self.processes.is_empty() {"Waiting for a process sample…"} else {"No matching process"});
         }
         let processes = Arc::clone(&self.processes);
+        let groups = Arc::clone(&self.groups);
+        let history = Arc::clone(&self.history);
+        let selected = self.process_selected.clone();
+        let dashboard = cx.entity().downgrade();
+        let series_map = std::sync::Mutex::new(
+            history
+                .lock()
+                .ok()
+                .map(|history| {
+                    let wanted: Vec<(u32, String)> = rows
+                        .iter()
+                        .map(|index| (processes[*index].pid, processes[*index].name.clone()))
+                        .collect();
+                    history.series_many(&wanted)
+                })
+                .unwrap_or_default(),
+        );
         let height = (f32::from(window.viewport_size().height) - 248.).max(120.);
         body.child(uniform_list("process-list", rows.len(), move |range, _, _| {
             rows[range].iter().map(|index| {
                 let row = &processes[*index];
-                div().h(px(26.)).flex().items_center()
+                let group = crate::groups::group_name(&groups, &row.name);
+                let group_color = if group == crate::groups::OTHER_GROUP {
+                    0xA9B3C3
+                } else {
+                    crate::groups::group_color(group)
+                };
+                let cpu_window = series_map
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&(row.pid, row.name.clone())).map(|(cpu, _)| cpu.clone()))
+                    .unwrap_or_default();
+                let cpu_window: Vec<f64> = cpu_window.iter().rev().take(60).rev().copied().collect();
+                let is_selected = selected.as_ref().is_some_and(|(pid, _)| *pid == row.pid);
+                let row_id = SharedString::from(format!("proc-{}-{index}", row.pid));
+                let row_element = div().id(row_id).h(px(26.)).flex().items_center()
+                    .rounded(px(4.0))
+                    .when(is_selected, |row| row.bg(rgb(0x2E3542)))
+                    .when(!is_selected, |row| row.hover(|style| style.bg(rgb(0x262C38))))
+                    .cursor_pointer()
+                    .on_click({
+                        let pid = row.pid;
+                        let name = row.name.clone();
+                        let dashboard = dashboard.clone();
+                        move |_, _, cx| {
+                            let _ = dashboard.update(cx, |view, cx| {
+                                let next = Some((pid, name.clone()));
+                                if view.process_selected != next {
+                                    view.process_selected = next;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
                     .child(cell(row.pid.to_string(), 88., 0xBDBBB6))
                     .child(div().w(px(218.)).mr(px(12.)).flex_none().text_size(px(13.)).truncate().child(row.name.clone()))
-                    .child(cell(row.uid.map_or_else(|| "—".into(), |uid| uid.to_string()), 74., 0xBDBBB6))
+                    .child(div().w(px(110.)).mr(px(12.)).flex_none().text_size(px(11.0)).text_color(rgb(group_color)).truncate().child(group.to_string()))
+                    .child(div().w(px(150.)).mr(px(12.)).flex_none().child(
+                        crate::charts::spark(crate::charts::ArcSeries(cpu_window), group_color, 150., 16., 100.0)))
                     .child(cell(row.age.map_or_else(|| "—".into(), |age| format!("{}h {:02}m", age / 3600, age / 60 % 60)), 100., 0xBDBBB6))
                     .child(cell(format!("{:.1}%", row.cpu_pct), 88., 0xF0EEE9))
-                    .child(cell(fmt_bytes(row.mem_bytes), 100., 0xF0EEE9))
+                    .child(cell(fmt_bytes(row.mem_bytes), 100., 0xF0EEE9));
+                row_element
             }).collect()
         }).h(px(height)).w_full())
     }
 
+    /// The visible process rows in display order (filter, then sort).
+    pub(crate) fn filtered_rows(&self) -> Vec<usize> {
+        let query = self.process_filter.to_lowercase();
+        let group_filter = self.group_filter.clone();
+        let mut rows: Vec<usize> = self.processes.iter().enumerate().filter_map(|(index, p)| {
+            let name_matches = query.is_empty() || p.name.to_lowercase().contains(&query)
+                || p.pid.to_string().starts_with(&query);
+            let group_matches = group_filter.as_ref().is_none_or(|group| {
+                crate::groups::group_name(&self.groups, &p.name) == group.as_str()
+            });
+            (name_matches && group_matches).then_some(index)
+        }).collect();
+        if self.memory_first {
+            rows.sort_unstable_by_key(|i| std::cmp::Reverse(self.processes[*i].mem_bytes));
+        }
+        rows
+    }
+
+    fn group_chips(&self, cx: &Context<Self>) -> impl IntoElement {
+        let totals = crate::groups::totals(&self.groups, &self.processes);
+        let mut chips = div().id("group-chips").flex().flex_wrap().gap(px(6.0))
+            .child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3)).child("Groups"));
+        chips = chips.child(map_button("group-all", "All").on_click(cx.listener(|view, _, _, cx| {
+            view.group_filter = None;
+            cx.notify();
+        })));
+        for (name, totals) in &totals {
+            let color = if name == crate::groups::OTHER_GROUP { 0xA9B3C3 } else { crate::groups::group_color(name) };
+            let label = SharedString::from(format!("{name} · {} · {:.0}%", totals.processes, totals.cpu));
+            let id = SharedString::from(format!("group-{}", name));
+            let name = name.clone();
+            chips = chips.child(
+                div().id(id).px(px(8.0)).py(px(4.0)).rounded(px(6.0))
+                    .border_1()
+                    .border_color(rgb(color))
+                    .when(self.group_filter.as_deref() == Some(name.as_str()), |chip| chip.bg(rgb(0x2E3542)))
+                    .text_size(px(12.0)).cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x262C38)))
+                    .child(div().flex().items_center().gap(px(5.0))
+                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(rgb(color)))
+                        .child(label))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.group_filter = if view.group_filter.as_deref() == Some(name.as_str()) {
+                            None
+                        } else {
+                            Some(name.clone())
+                        };
+                        cx.notify();
+                    })));
+        }
+        chips
+    }
+
+    fn process_detail(&self, selected: &(u32, String), cx: &Context<Self>) -> impl IntoElement {
+        let (pid, name) = selected;
+        let (cpu_series, mem_series) = self
+            .history
+            .lock()
+            .map(|history| history.series(*pid, name))
+            .unwrap_or_default();
+        let cpu_window: Vec<f64> = cpu_series.iter().rev().take(120).rev().copied().collect();
+        let mem_window: Vec<f64> = mem_series.iter().rev().take(120).rev().copied().collect();
+        let samples = cpu_window.len();
+        let latest_cpu = cpu_window.last().copied().unwrap_or(0.0);
+        let latest_mem = mem_window.last().copied().unwrap_or(0.0);
+        let peak_mem = mem_window.iter().copied().fold(0.0, f64::max);
+        let group = crate::groups::group_name(&self.groups, name);
+        let group_color = if group == crate::groups::OTHER_GROUP { 0xA9B3C3 } else { crate::groups::group_color(group) };
+        let span = self.history.lock().map(|history| history.span_seconds()).unwrap_or(0.0);
+        div().flex().flex_col().gap(px(8.0))
+            .p(px(12.0)).rounded(px(10.0)).bg(rgb(0x22262E)).border_1().border_color(rgb(0x3A4152))
+            .child(div().flex().items_center().gap(px(8.0))
+                .child(div().text_size(px(15.0)).child(format!("{name} · pid {pid}")))
+                .child(div().px(px(6.0)).py(px(2.0)).rounded(px(5.0)).text_size(px(11.0))
+                    .text_color(rgb(group_color)).border_1().border_color(rgb(group_color))
+                    .child(group.to_string())))
+            .child(div().flex().gap(px(16.0)).text_size(px(12.0)).text_color(rgb(0xA9B3C3))
+                .child(format!("CPU now {latest_cpu:.1}%"))
+                .child(format!("Memory now {}", fmt_bytes(latest_mem as u64)))
+                .child(format!("Memory peak {}", fmt_bytes(peak_mem as u64)))
+                .child(format!("Samples {samples} · last {span:.0}s")))
+            .child(div().flex().gap(px(12.0))
+                .child(div().flex().flex_col().gap(px(4.0)).flex_1()
+                    .child(div().text_size(px(11.0)).text_color(rgb(0xA9B3C3)).child("CPU % over the last 120 samples"))
+                    .child(crate::charts::area_chart(crate::charts::ArcSeries(cpu_window.clone()), 100.0, group_color, 320., 96.)))
+                .child(div().flex().flex_col().gap(px(4.0)).flex_1()
+                    .child(div().text_size(px(11.0)).text_color(rgb(0xA9B3C3)).child("Memory footprint"))
+                    .child(crate::charts::area_chart(
+                        crate::charts::ArcSeries(mem_window.clone()),
+                        crate::charts::series_max(&mem_window, 1.0),
+                        0x8FC6FF, 320., 96.))))
+            .child(self.assign_row(name, cx))
+    }
+
+    fn assign_row(&self, name: &str, cx: &Context<Self>) -> impl IntoElement {
+        let mut row = div().id("assign-row").flex().flex_wrap().items_center().gap(px(6.0))
+            .child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3)).child("Assign to"));
+        if self.groups.is_empty() {
+            row = row.child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3))
+                .child("no groups yet — open Group ontology…"));
+        }
+        for group in self.groups.iter() {
+            let assigned = crate::groups::matches_group(group, name);
+            let label: SharedString = if assigned {
+                format!("✓ {}", group.name).into()
+            } else {
+                format!("+ {}", group.name).into()
+            };
+            let group_name = group.name.clone();
+            row = row.child(map_button(
+                SharedString::from(format!("assign-{}", group.name)),
+                label,
+            ).on_click({
+                let name = name.to_string();
+                cx.listener(move |view, _, _, cx| {
+                    view.assign_process(&name, &group_name, !assigned, cx);
+                })
+            }));
+        }
+        row
+    }
+
+    fn groups_editor(&self, cx: &Context<Self>) -> impl IntoElement {
+        let mut editor = div().id("groups-editor").flex().flex_col().gap(px(8.0))
+            .p(px(12.0)).rounded(px(10.0)).bg(rgb(0x22262E)).border_1().border_color(rgb(0x3A4152))
+            .child(div().text_size(px(15.0)).child("Group ontology"))
+            .child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3))
+                .child("Type in a field, press Tab to move, Enter to save the row. Patterns match process names (substring, case-insensitive). Groups persist in config.json under ui.groups."));
+        let drafts: Vec<(usize, String, String)> = match self.group_edit_index {
+            Some(index) => vec![(
+                index,
+                self.group_draft_name.clone(),
+                self.group_draft_patterns.clone(),
+            )],
+            None => self
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| {
+                    (
+                        index,
+                        group.name.clone(),
+                        group.patterns.join(", "),
+                    )
+                })
+                .collect(),
+        };
+        for (index, name, patterns) in drafts {
+            let editing = self.group_edit_index == Some(index);
+            let mut row = div().flex().items_center().gap(px(6.0)).w_full();
+            row = row.child(div().flex().flex_col().gap(px(2.0)).flex_1().min_w_0()
+                .child(div().text_size(px(11.0)).text_color(rgb(0xA9B3C3)).child("Name"))
+                .child(field_box(
+                    SharedString::from(format!("group-name-{index}")),
+                    &name,
+                    editing && self.group_form_field == 0,
+                    rgb(crate::groups::group_color(&name)),
+                )))
+                .child(div().flex().flex_col().gap(px(2.0)).flex_1().min_w_0()
+                    .child(div().text_size(px(11.0)).text_color(rgb(0xA9B3C3)).child("Patterns (comma-separated)"))
+                    .child(field_box(
+                        SharedString::from(format!("group-patterns-{index}")),
+                        &patterns,
+                        editing && self.group_form_field == 1,
+                        rgb(0xA9B3C3),
+                    )));
+            if editing {
+                row = row.child(map_button("group-save-row", "Save").on_click(cx.listener(|view, _, _, cx| {
+                    view.save_group_row(cx);
+                })))
+                    .child(map_button("group-cancel-row", "Cancel").on_click(cx.listener(|view, _, _, cx| {
+                        view.group_edit_index = None;
+                        cx.notify();
+                    })));
+            } else {
+                row = row.child(map_button("group-edit-row", "Edit").on_click(cx.listener(move |view, _, _, cx| {
+                    view.begin_group_edit(index, cx);
+                })));
+            }
+            editor = editor.child(row);
+        }
+        let mut actions = div().flex().items_center().gap(px(6.0))
+            .child(map_button("group-add", "+ New group").on_click(cx.listener(|view, _, _, cx| {
+                view.group_edit_index = Some(view.groups.len());
+                view.group_draft_name.clear();
+                view.group_draft_patterns.clear();
+                cx.notify();
+            })))
+            .child(map_button("group-save", "Apply & save").on_click(cx.listener(|view, _, _, cx| {
+                view.persist_groups(cx);
+            })))
+            .child(map_button("group-close", "Close").on_click(cx.listener(|view, _, _, cx| {
+                view.groups_editor_open = false;
+                cx.notify();
+            })));
+        if let Some(index) = self.group_edit_index.filter(|index| *index < self.groups.len()) {
+            actions = actions.child(map_button("group-remove", "Remove row").on_click(cx.listener(move |view, _, _, cx| {
+                view.remove_group(index, cx);
+            })));
+        }
+        editor.child(actions)
+    }
+
     fn process_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.module != Module::Processes || event.keystroke.modifiers.modified() { return; }
+        if self.groups_editor_open {
+            return;
+        }
         match event.keystroke.key.as_str() {
             "escape" => self.process_filter.clear(),
             "tab" => self.memory_first = !self.memory_first,
             "backspace" => { self.process_filter.pop(); }
+            "down" | "up" => {
+                self.move_process_selection(event.keystroke.key == "down");
+            }
             key if key.chars().count() == 1 && self.process_filter.len() < 100 =>
                 self.process_filter.push_str(&key.to_lowercase()),
             _ => return,
@@ -762,6 +1094,45 @@ impl DashboardView {
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Keyboard device selection over the configured devices.
+    pub(crate) fn move_device_selection(&mut self, down: bool) {
+        if self.devices.is_empty() {
+            return;
+        }
+        let current = self.device_selected.as_ref().and_then(|id| {
+            self.devices.iter().position(|device| &device.id == id)
+        });
+        let next = match current {
+            None => 0,
+            Some(index) => {
+                let step = if down { 1 } else { self.devices.len() - 1 };
+                (index + step) % self.devices.len()
+            }
+        };
+        self.device_selected = Some(self.devices[next].id.clone());
+    }
+
+    /// Keyboard selection over the filtered rows: arrows move, selection
+    /// opens the per-process charts immediately.
+    pub(crate) fn move_process_selection(&mut self, down: bool) {
+        let rows = self.filtered_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let current = self.process_selected.as_ref().and_then(|(pid, _)| {
+            rows.iter().position(|index| self.processes[*index].pid == *pid)
+        });
+        let next = match current {
+            None => 0,
+            Some(index) => {
+                let step = if down { 1 } else { rows.len() - 1 };
+                (index + step) % rows.len()
+            }
+        };
+        let row = &self.processes[rows[next]];
+        self.process_selected = Some((row.pid, row.name.clone()));
     }
 
     fn storage(&self) -> impl IntoElement {
@@ -957,10 +1328,306 @@ impl DashboardView {
 }
 
 impl DashboardView {
+    pub(crate) fn prepare_groups_editor(&mut self) {
+        if self.groups.is_empty() {
+            self.group_edit_index = Some(0);
+            self.group_draft_name.clear();
+            self.group_draft_patterns.clear();
+        }
+        self.group_form_field = 0;
+    }
+
+    pub(crate) fn begin_group_edit(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.group_edit_index = Some(index);
+        self.group_form_field = 0;
+        if let Some(group) = self.groups.get(index) {
+            self.group_draft_name = group.name.clone();
+            self.group_draft_patterns = group.patterns.join(", ");
+        } else {
+            self.group_draft_name.clear();
+            self.group_draft_patterns.clear();
+        }
+        cx.notify();
+    }
+
+    fn draft_group(&self) -> Option<crate::config::GroupDef> {
+        let name = self.group_draft_name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let patterns = self
+            .group_draft_patterns
+            .split(',')
+            .map(|pattern| pattern.trim().to_lowercase())
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
+        Some(crate::config::GroupDef { name, patterns })
+    }
+
+    pub(crate) fn save_group_row(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft_group() else {
+            return;
+        };
+        let index = self.group_edit_index.take().unwrap_or(self.groups.len());
+        let mut groups = (*self.groups).clone();
+        if index < groups.len() {
+            groups[index] = draft;
+        } else {
+            groups.push(draft);
+        }
+        self.apply_groups(groups, cx);
+    }
+
+    pub(crate) fn remove_group(&mut self, index: usize, cx: &mut Context<Self>) {
+        let mut groups = (*self.groups).clone();
+        if index < groups.len() {
+            let name = groups[index].name.clone();
+            groups.remove(index);
+            if self.group_filter.as_deref() == Some(name.as_str()) {
+                self.group_filter = None;
+            }
+            self.apply_groups(groups, cx);
+        }
+        self.group_edit_index = None;
+        cx.notify();
+    }
+
+    pub(crate) fn persist_groups(&mut self, cx: &mut Context<Self>) {
+        let groups = (*self.groups).clone();
+        self.apply_groups(groups, cx);
+    }
+
+    pub(crate) fn assign_process(&mut self, name: &str, group: &str, assign: bool, cx: &mut Context<Self>) {
+        let mut groups = (*self.groups).clone();
+        let pattern = name.to_lowercase();
+        if let Some(position) = groups.iter().position(|candidate| candidate.name == group) {
+            if assign {
+                if !groups[position].patterns.contains(&pattern) {
+                    groups[position].patterns.push(pattern);
+                }
+            } else {
+                groups[position].patterns.retain(|existing| existing != &pattern);
+            }
+            self.apply_groups(groups, cx);
+        }
+    }
+
+    /// Sends the new group list to the shell for persistence and reload.
+    fn apply_groups(&mut self, groups: Vec<crate::config::GroupDef>, cx: &mut Context<Self>) {
+        if crate::panels::request_save_groups(&groups, cx) {
+            self.group_edit_index = None;
+            self.groups_editor_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn group_form_keys(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.groups_editor_open {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let handled = match key {
+            "tab" => {
+                self.group_form_field = (self.group_form_field + 1) % 2;
+                true
+            }
+            "backspace" => {
+                let target = if self.group_form_field == 0 {
+                    &mut self.group_draft_name
+                } else {
+                    &mut self.group_draft_patterns
+                };
+                target.pop();
+                true
+            }
+            "enter" => {
+                self.save_group_row(cx);
+                true
+            }
+            "escape" => {
+                self.group_edit_index = None;
+                true
+            }
+            key if key.chars().count() == 1 => {
+                let text = event.keystroke.key.clone();
+                let target = if self.group_form_field == 0 {
+                    &mut self.group_draft_name
+                } else {
+                    &mut self.group_draft_patterns
+                };
+                if target.len() < 200 {
+                    target.push_str(&text);
+                }
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+}
+
+impl DashboardView {
+    pub(crate) fn device_form_keys(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.device_form_open {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        const FIELDS: usize = 5;
+        let handled = match key {
+            "tab" => {
+                self.device_form_field = (self.device_form_field + 1) % FIELDS;
+                true
+            }
+            "backspace" => {
+                let target = match self.device_form_field {
+                    0 => &mut self.device_draft_id,
+                    1 => &mut self.device_draft_name,
+                    2 => &mut self.device_draft_host,
+                    3 => &mut self.device_draft_user,
+                    _ => &mut self.device_draft_helper,
+                };
+                target.pop();
+                true
+            }
+            "enter" => {
+                self.save_device_form(cx);
+                true
+            }
+            "escape" => {
+                self.device_form_open = false;
+                true
+            }
+            key if key.chars().count() == 1 => {
+                let text = event.keystroke.key.clone();
+                let target = match self.device_form_field {
+                    0 => &mut self.device_draft_id,
+                    1 => &mut self.device_draft_name,
+                    2 => &mut self.device_draft_host,
+                    3 => &mut self.device_draft_user,
+                    _ => &mut self.device_draft_helper,
+                };
+                if target.len() < 200 {
+                    target.push_str(&text);
+                }
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn save_device_form(&mut self, cx: &mut Context<Self>) {
+        let id = self.device_draft_id.trim().to_string();
+        let host = self.device_draft_host.trim().to_string();
+        if id.is_empty() || host.is_empty() {
+            return;
+        }
+        let device = crate::config::DeviceDef {
+            id: id.clone(),
+            name: self.device_draft_name.trim().to_string(),
+            local_host: host.clone(),
+            is_self: false,
+            ssh_user: {
+                let user = self.device_draft_user.trim().to_string();
+                (!user.is_empty()).then_some(user)
+            },
+            helper: {
+                let helper = self.device_draft_helper.trim().to_string();
+                (!helper.is_empty()).then_some(helper)
+            },
+        };
+        let mut devices: Vec<crate::config::DeviceDef> = (*self.devices)
+            .iter()
+            .map(|status| crate::config::DeviceDef {
+                id: status.id.clone(),
+                name: status.name.clone(),
+                local_host: status.host.clone(),
+                is_self: status.is_self,
+                ssh_user: status.ssh_user.clone(),
+                helper: status.helper.clone(),
+            })
+            .collect();
+        match self.device_form_edit.take() {
+            Some(index) if index < devices.len() => devices[index] = device,
+            _ => devices.push(device),
+        }
+        self.device_form_open = false;
+        if crate::panels::request_save_devices(&devices, cx) {
+            self.device_selected = Some(id);
+        }
+        cx.notify();
+    }
+}
+
+impl DashboardView {
     pub(crate) fn select_module(&mut self, module: Module, cx: &mut Context<Self>) {
         if self.module != module {
             self.module = module;
             self.scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    /// F2 opens the context panel for the current module: the group ontology
+    /// editor on Processes, the link-a-device form on Devices. Arrow keys move
+    /// the device selection the same way they move process selection.
+    fn shortcut_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.module == Module::Devices
+            && matches!(event.keystroke.key.as_str(), "down" | "up")
+        {
+            self.move_device_selection(event.keystroke.key == "down");
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if event.keystroke.key != "f2" {
+            return;
+        }
+        let handled = match self.module {
+            Module::Processes => {
+                self.groups_editor_open = !self.groups_editor_open;
+                if self.groups_editor_open {
+                    self.prepare_groups_editor();
+                }
+                true
+            }
+            Module::Devices => {
+                self.device_form_open = !self.device_form_open;
+                if self.device_form_open {
+                    self.device_form_edit = None;
+                    self.device_draft_id.clear();
+                    self.device_draft_name.clear();
+                    self.device_draft_host.clear();
+                    self.device_draft_user.clear();
+                    self.device_draft_helper.clear();
+                    self.device_form_field = 0;
+                }
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            window.prevent_default();
+            cx.stop_propagation();
             cx.notify();
         }
     }
@@ -1019,6 +1686,7 @@ impl Render for DashboardView {
                 self.overview(window, cx).into_any_element()
             }
             Module::Processes => self.processes(window, cx).into_any_element(),
+            Module::Devices => self.devices_panel(window, cx).into_any_element(),
             Module::Storage => self.storage().into_any_element(),
             Module::Services => self.services().into_any_element(),
             Module::Events => self.events().into_any_element(),
@@ -1028,6 +1696,9 @@ impl Render for DashboardView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::tab_keys))
             .on_key_down(cx.listener(Self::activity_keys))
+            .on_key_down(cx.listener(Self::shortcut_keys))
+            .on_key_down(cx.listener(Self::device_form_keys))
+            .on_key_down(cx.listener(Self::group_form_keys))
             .on_key_down(cx.listener(Self::process_keys))
             .flex()
             .flex_col()

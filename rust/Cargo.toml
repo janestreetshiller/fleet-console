@@ -8,6 +8,7 @@ members = [
     "ouros-adapter",
     "fleet-spatial",
     "fleet-console",
+    "fleet-helper",
 ]
 
 [workspace.package]

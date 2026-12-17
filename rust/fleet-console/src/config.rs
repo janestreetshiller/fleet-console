@@ -125,6 +125,8 @@ pub(crate) struct UiConfig {
     pub sections: Sections,
     pub process_sample: Duration,
     pub network_refresh: Duration,
+    pub groups: Vec<GroupDef>,
+    pub devices: Vec<DeviceDef>,
 }
 
 impl Default for UiConfig {
@@ -133,8 +135,30 @@ impl Default for UiConfig {
             sections: Sections::default(),
             process_sample: Duration::from_secs(4),
             network_refresh: Duration::from_secs(20),
+            groups: Vec::new(),
+            devices: Vec::new(),
         }
     }
+}
+
+/// A user-defined process grouping: every process whose name contains one of
+/// the patterns (case-insensitive) belongs to the group.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GroupDef {
+    pub name: String,
+    pub patterns: Vec<String>,
+}
+
+/// One known computer. `self` machines answer locally; remote machines are
+/// probed over SSH through the read-only `fleet-helper` collector.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeviceDef {
+    pub id: String,
+    pub name: String,
+    pub local_host: String,
+    pub is_self: bool,
+    pub ssh_user: Option<String>,
+    pub helper: Option<String>,
 }
 
 impl UiConfig {
@@ -148,8 +172,15 @@ impl UiConfig {
             Ok(config) => config,
             Err(error) => return ConfigRead::unreadable(error),
         };
+        let config_devices = config
+            .devices
+            .map(|entries| entries.into_iter().map(DeviceDef::from).collect::<Vec<_>>());
         let Some(Object(ui)) = config.ui else {
-            return ConfigRead::default();
+            let mut config = Self::default();
+            if let Some(devices) = config_devices {
+                config.devices = devices;
+            }
+            return ConfigRead { config, error: None };
         };
         let mut config = Self::default();
         if let Some(Object(sections)) = ui.sections {
@@ -169,8 +200,127 @@ impl UiConfig {
                 config.network_refresh = interval;
             }
         }
+        if let Some(entries) = ui.groups {
+            let mut groups = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.name.trim().is_empty() {
+                    return ConfigRead::unreadable("ui.groups contains an unnamed group");
+                }
+                groups.push(GroupDef {
+                    name: entry.name,
+                    patterns: entry
+                        .patterns
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|pattern| pattern.trim().to_lowercase())
+                        .filter(|pattern| !pattern.is_empty())
+                        .collect(),
+                });
+            }
+            config.groups = groups;
+        }
+        if let Some(devices) = config_devices {
+            for device in &devices {
+                if device.id.trim().is_empty() || device.local_host.trim().is_empty() {
+                    return ConfigRead::unreadable("a devices entry lacks id or localHost");
+                }
+            }
+            config.devices = devices;
+        }
         ConfigRead { config, error: None }
     }
+}
+
+/// Writes `ui.groups` and `devices` back into config.json, preserving every
+/// other key. The replacement is atomic (temporary file plus rename) and
+/// keeps the owner-only 0600 mode.
+pub(crate) fn save_config_edit(
+    path: &Path,
+    groups: &[GroupDef],
+    devices: &[DeviceDef],
+) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|error| format!("config.json unreadable: {error}"))?;
+    let mut document: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("config.json is not valid JSON: {error}"))?;
+    let object = document
+        .as_object_mut()
+        .ok_or_else(|| "config.json is not a JSON object".to_string())?;
+    let ui = object
+        .entry("ui")
+        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+    let ui_object = ui
+        .as_object_mut()
+        .ok_or_else(|| "config.json ui is not a JSON object".to_string())?;
+    ui_object.insert(
+        "groups".into(),
+        serde_json::Value::Array(
+            groups
+                .iter()
+                .map(|group| {
+                    serde_json::json!({
+                        "name": group.name,
+                        "patterns": group.patterns,
+                    })
+                })
+                .collect(),
+        ),
+    );
+    object.insert(
+        "devices".into(),
+        serde_json::Value::Array(
+            devices
+                .iter()
+                .map(|device| {
+                    let mut value = serde_json::json!({
+                        "id": device.id,
+                        "name": device.name,
+                        "localHost": device.local_host,
+                        "isSelf": device.is_self,
+                    });
+                    let entry = value.as_object_mut().expect("device json is an object");
+                    if let Some(user) = &device.ssh_user {
+                        entry.insert("sshUser".into(), serde_json::Value::String(user.clone()));
+                    }
+                    if let Some(helper) = &device.helper {
+                        entry.insert("helper".into(), serde_json::Value::String(helper.clone()));
+                    }
+                    value
+                })
+                .collect(),
+        ),
+    );
+    let mut serialized = serde_json::to_vec_pretty(&document)
+        .map_err(|error| format!("config.json cannot be serialized: {error}"))?;
+    serialized.push(b'\n');
+    write_atomically(path, &serialized)
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let temporary = directory.join(format!(
+        ".config-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+    ));
+    let write = (|| {
+        {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temporary)
+                .map_err(|error| format!("temporary config could not be created: {error}"))?;
+            file.write_all(bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| format!("temporary config could not be written: {error}"))?;
+        }
+        fs::rename(&temporary, path)
+            .map_err(|error| format!("config.json could not be replaced: {error}"))
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -210,12 +360,45 @@ fn section_enabled<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D
 #[derive(Deserialize)]
 struct ConfigFile {
     ui: Option<Object<UiFile>>,
+    devices: Option<Vec<DeviceEntry>>,
 }
 
 #[derive(Deserialize)]
 struct UiFile {
     sections: Option<Object<Sections>>,
     intervals: Option<Object<Intervals>>,
+    groups: Option<Vec<GroupEntry>>,
+}
+
+#[derive(Deserialize)]
+struct GroupEntry {
+    name: String,
+    patterns: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceEntry {
+    id: String,
+    name: Option<String>,
+    local_host: String,
+    #[serde(default)]
+    is_self: bool,
+    ssh_user: Option<String>,
+    helper: Option<String>,
+}
+
+impl From<DeviceEntry> for DeviceDef {
+    fn from(entry: DeviceEntry) -> Self {
+        Self {
+            id: entry.id,
+            name: entry.name.unwrap_or_default(),
+            local_host: entry.local_host,
+            is_self: entry.is_self,
+            ssh_user: entry.ssh_user,
+            helper: entry.helper,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -294,7 +477,7 @@ mod tests {
                 "sections": {"agents": false, "network": null, "listening": false},
                 "intervals": {"processSampleSec": 0.25, "networkRefreshSec": -1}
             },
-            "devices": [{"id": "peer"}]
+            "devices": [{"id": "peer", "localHost": "peer.local"}]
         }"#).unwrap();
         let read = UiConfig::load(&file);
         assert_eq!(read.error, None);
@@ -305,6 +488,15 @@ mod tests {
             listening: false,
             ..defaults.config.sections.clone()
         });
+        assert_eq!(read.config.devices, vec![DeviceDef {
+            id: "peer".into(),
+            name: String::new(),
+            local_host: "peer.local".into(),
+            is_self: false,
+            ssh_user: None,
+            helper: None,
+        }]);
+        assert_eq!(read.config.groups, Vec::new());
 
         for invalid in [
             "{",
@@ -342,12 +534,68 @@ mod tests {
         assert_eq!(devices[0]["id"].as_str(), Some("self"));
         assert_eq!(devices[0]["isSelf"].as_bool(), Some(true));
         assert_eq!(devices[0]["localHost"].as_str(), Some("localhost"));
-        assert_eq!(UiConfig::load(path.file()), ConfigRead::default());
+        let loaded = UiConfig::load(path.file());
+        assert_eq!(loaded.error, None);
+        assert_eq!(loaded.config.devices.len(), 1);
+        assert!(loaded.config.devices[0].is_self);
+        assert_eq!(loaded.config.groups, Vec::new());
 
         for existing in [r#"{"devices":[{"id":"peer"}],"unrelated":{"value":3}}"#, "{"] {
             fs::write(path.file(), existing).unwrap();
             path.ensure_exists().unwrap();
             assert_eq!(fs::read(path.file()).unwrap(), existing.as_bytes());
         }
+    }
+
+    #[test]
+    fn save_config_edit_round_trips_groups_and_devices() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("config.json");
+        fs::write(&path, br#"{"devices":[{"id":"self","name":"Self","localHost":"localhost","isSelf":true}],"unrelated":{"value":3}}"#).unwrap();
+        let groups = vec![GroupDef {
+            name: "Agents".into(),
+            patterns: vec!["claude".into(), "codex".into()],
+        }];
+        let devices = vec![
+            DeviceDef {
+                id: "self".into(),
+                name: "Self".into(),
+                local_host: "localhost".into(),
+                is_self: true,
+                ssh_user: None,
+                helper: None,
+            },
+            DeviceDef {
+                id: "station".into(),
+                name: "OurStation".into(),
+                local_host: "station.tailnet".into(),
+                is_self: false,
+                ssh_user: Some("ouros-pro".into()),
+                helper: Some("/home/ouros-pro/.local/bin/fleet-helper".into()),
+            },
+        ];
+        save_config_edit(&path, &groups, &devices).unwrap();
+        let read = UiConfig::load(&path);
+        assert_eq!(read.error, None);
+        assert_eq!(read.config.groups, groups);
+        assert_eq!(read.config.devices, devices);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["unrelated"]["value"], 3);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let leftovers = fs::read_dir(&directory.0).unwrap().count();
+        assert_eq!(leftovers, 1);
+    }
+
+    #[test]
+    fn invalid_device_entries_are_rejected() {
+        let directory = TestDirectory::new();
+        let file = directory.0.join("config.json");
+        fs::write(&file, br#"{"devices":[{"id":"peer"}]}"#).unwrap();
+        let read = UiConfig::load(&file);
+        assert!(read.error.is_some());
+        assert!(read.config.devices.is_empty());
+        fs::write(&file, br#"{"ui":{"groups":[{"patterns":["x"]}]}}"#).unwrap();
+        let read = UiConfig::load(&file);
+        assert!(read.error.is_some());
     }
 }

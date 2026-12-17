@@ -1714,6 +1714,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-helper"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sysinfo",
+]
+
+[[package]]
 name = "fleet-proto"
 version = "0.1.0"
 dependencies = [

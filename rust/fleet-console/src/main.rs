@@ -17,22 +17,30 @@ use gpui::{point, WindowKind};
 
 mod activity;
 mod awareness_layout;
+mod charts;
 mod config;
 mod controller;
 mod dashboard;
+mod devices;
+mod devices_panel;
+mod groups;
 mod network;
 #[cfg(target_os = "macos")]
 mod mac_launch;
 #[cfg(any(target_os = "macos", test))]
 mod notifications;
+mod panels;
+mod process_history;
 mod quickview;
 mod sampler;
 mod snapshot;
 #[cfg(target_os = "macos")]
 mod welcome;
 
-use config::{ConfigPath, ConfigRead, Sections, UiConfig};
+use config::{ConfigPath, ConfigRead, DeviceDef, GroupDef, Sections, UiConfig};
 use dashboard::{DashboardView, LaunchRow, Module};
+use devices::DeviceStatus;
+use process_history::History;
 use sampler::{Meters, Sample};
 use snapshot::FleetView;
 
@@ -46,6 +54,7 @@ actions!(
         ShowOverview,
         ShowActivity,
         ShowProcesses,
+        ShowDevices,
         ShowStorage,
         ShowServices,
         ShowEvents,
@@ -77,9 +86,17 @@ pub enum ShellEvent {
     LaunchServices(Vec<LaunchRow>),
     ShowModule(Module),
     Reconcile,
-    ConfigLoaded(ConfigRead),
+    ConfigLoaded(config::ConfigRead),
     EditConfiguration,
     RevealLogs,
+    SaveGroups(Vec<config::GroupDef>),
+    SaveDevices(Vec<config::DeviceDef>),
+    DeviceProbed(devices::DeviceStatus),
+    GenerateKey,
+    KeyReady(Result<String, String>),
+    InstallKey(String),
+    DeployHelper(String),
+    ProbeNow,
     #[cfg(target_os = "macos")]
     ReplayWelcome,
     OpenGuide,
@@ -165,6 +182,10 @@ pub struct Shell {
     dashboard: Option<WindowHandle<DashboardView>>,
     processes: Arc<Vec<sampler::ProcRow>>,
     launch_rows: Vec<LaunchRow>,
+    history: Arc<std::sync::Mutex<History>>,
+    groups: Arc<Vec<GroupDef>>,
+    devices: Arc<Vec<DeviceStatus>>,
+    fleet_op_result: Option<Result<String, String>>,
     config_path: Arc<ConfigPath>,
     config: ConfigRead,
     tx: Option<UnboundedSender<ShellEvent>>,
@@ -372,6 +393,70 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
                     return;
                 }
             }
+            ShellEvent::SaveGroups(groups) => {
+                if cx.update(|cx| apply_save_groups(groups, cx)).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::SaveDevices(devices) => {
+                if cx.update(|cx| apply_save_devices(devices, cx)).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::DeviceProbed(status) => {
+                if cx.update(|cx| apply_device_probe(status, cx)).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::GenerateKey => {
+                if cx.update(|cx| {
+                    let Some(tx) = cx.global::<Shell>().tx.clone() else { return };
+                    std::thread::spawn(move || {
+                        let path = ConfigPath::detect();
+                        let result = devices::ensure_keypair(path.file()).and_then(|public| {
+                            std::fs::read_to_string(public)
+                                .ok()
+                                .and_then(|text| {
+                                    text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string)
+                                })
+                                .ok_or_else(|| "public key unreadable".to_string())
+                        });
+                        if let Ok(line) = &result {
+                            panels::store_public_key(Some(line.clone()));
+                        }
+                        let _ = tx.unbounded_send(ShellEvent::KeyReady(result));
+                    });
+                }).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::KeyReady(result) => {
+                if cx.update(|cx| {
+                    cx.global_mut::<Shell>().fleet_op_result = Some(result);
+                    push_dashboard(cx);
+                }).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::InstallKey(device_id) => {
+                if cx.update(|cx| {
+                    let Some(tx) = cx.global::<Shell>().tx.clone() else { return };
+                    install_or_deploy(device_id, true, tx);
+                }).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::DeployHelper(device_id) => {
+                if cx.update(|cx| {
+                    let Some(tx) = cx.global::<Shell>().tx.clone() else { return };
+                    install_or_deploy(device_id, false, tx);
+                }).is_err() {
+                    return;
+                }
+            }
+            ShellEvent::ProbeNow => {
+                panels::PROBE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             ShellEvent::EditConfiguration | ShellEvent::RevealLogs => {
                 let edit = matches!(event, ShellEvent::EditConfiguration);
                 if cx.update(|cx| open_config_path(cx, edit)).is_err() {
@@ -415,7 +500,8 @@ fn apply_sample(sample: Sample, cx: &mut App) {
     let meters = sample.meters;
     let shell = cx.global_mut::<Shell>();
     shell.meters = meters;
-    shell.sample = Some(sample);
+    shell.sample = Some(sample.clone());
+    refresh_self_device(cx);
     push_shell_state(cx);
     push_dashboard(cx);
     if let Some(handle) = cx.global::<Shell>().popover {
@@ -427,6 +513,42 @@ fn apply_sample(sample: Sample, cx: &mut App) {
             }
         });
     }
+}
+
+/// Keeps the `self` device row live from the local sampler without SSH.
+fn refresh_self_device(cx: &mut App) {
+    let shell = cx.global::<Shell>();
+    let Some(sample) = shell.sample.clone() else { return };
+    let processes = Arc::clone(&shell.processes);
+    let mut devices = (*shell.devices).clone();
+    for device in devices.iter_mut().filter(|device| device.is_self) {
+        device.state = devices::DeviceState::Ok;
+        device.error = None;
+        device.self_cpu_share = sample.cpu_share;
+        let mut report = devices::HelperReport {
+            mem_total: Some(sample.mem_total_bytes),
+            mem_used: Some(sample.mem_used_bytes),
+            ..Default::default()
+        };
+        report.processes = processes
+            .iter()
+            .take(10)
+            .map(|row| devices::HelperProc {
+                pid: row.pid,
+                name: row.name.clone(),
+                cpu: row.cpu_pct.max(0.0) as f64,
+                mem: row.mem_bytes,
+            })
+            .collect();
+        device.report = Some(report);
+        device.probed_at = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0),
+        );
+    }
+    cx.global_mut::<Shell>().devices = Arc::new(devices);
 }
 
 fn apply_connection(connected: bool, cx: &mut App) {
@@ -475,6 +597,8 @@ fn apply_config(config: ConfigRead, cx: &mut App) {
     let sections = MenuSections::from(&config.config.sections);
     let error_changed = shell.config.error != config.error;
     shell.config = config;
+    shell.groups = Arc::new(shell.config.config.groups.clone());
+    reconcile_devices(cx);
     if sections != previous_sections {
         if sections.processes != previous_sections.processes
             || sections.services != previous_sections.services
@@ -583,13 +707,249 @@ fn spawn_process_sampler(
 }
 
 fn apply_processes(rows: Vec<sampler::ProcRow>, cx: &mut App) {
-    cx.global_mut::<Shell>().processes = Arc::new(rows);
+    let shell = cx.global_mut::<Shell>();
+    let rows = Arc::new(rows);
+    shell.processes = Arc::clone(&rows);
+    if let Ok(mut history) = shell.history.lock() {
+        history.push(
+            rows,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0),
+        );
+    }
+    drop(shell);
+    refresh_self_device(cx);
     push_dashboard(cx);
 }
 
 fn apply_launch_services(rows: Vec<LaunchRow>, cx: &mut App) {
     cx.global_mut::<Shell>().launch_rows = rows;
     push_dashboard(cx);
+}
+
+/// Rebuilds the device status list from the current config, preserving the
+/// latest probe evidence for devices that are still configured.
+fn reconcile_devices(cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    let definitions = shell.config.config.devices.clone();
+    let previous = Arc::clone(&shell.devices);
+    let mut statuses: Vec<DeviceStatus> = Vec::with_capacity(definitions.len());
+    for definition in &definitions {
+        let existing = previous.iter().find(|device| device.id == definition.id);
+        let mut status = DeviceStatus::from_def(definition);
+        if let Some(existing) = existing.filter(|existing| {
+            existing.host == status.host && existing.ssh_user == status.ssh_user
+        }) {
+            status.state = existing.state;
+            status.report = existing.report.clone();
+            status.probed_at = existing.probed_at;
+            status.error = existing.error.clone();
+        }
+        statuses.push(status);
+    }
+    shell.devices = Arc::new(statuses);
+}
+
+fn apply_save_groups(groups: Vec<GroupDef>, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    shell.config.config.groups = groups.clone();
+    shell.groups = Arc::new(groups);
+    let config_path = Arc::clone(&shell.config_path);
+    let devices = shell.config.config.devices.clone();
+    let groups = shell.config.config.groups.clone();
+    drop(shell);
+    std::thread::spawn(move || {
+        if let Err(error) = config::save_config_edit(config_path.file(), &groups, &devices) {
+            eprintln!("FleetConsole: could not save config: {error}");
+        }
+    });
+    push_dashboard(cx);
+}
+
+fn apply_save_devices(devices: Vec<DeviceDef>, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    shell.config.config.devices = devices.clone();
+    let config_path = Arc::clone(&shell.config_path);
+    let groups = shell.config.config.groups.clone();
+    drop(shell);
+    std::thread::spawn(move || {
+        if let Err(error) = config::save_config_edit(config_path.file(), &groups, &devices) {
+            eprintln!("FleetConsole: could not save config: {error}");
+        }
+    });
+    reconcile_devices(cx);
+    push_dashboard(cx);
+}
+
+fn apply_device_probe(status: DeviceStatus, cx: &mut App) {
+    let shell = cx.global_mut::<Shell>();
+    let mut devices = (*shell.devices).clone();
+    if let Some(device) = devices.iter_mut().find(|device| device.id == status.id) {
+        *device = status;
+    }
+    shell.devices = Arc::new(devices);
+    drop(shell);
+    push_dashboard(cx);
+}
+
+/// Installs the restricted key or copies the helper binary to one device.
+fn install_or_deploy(device_id: String, key: bool, tx: UnboundedSender<ShellEvent>) {
+    std::thread::spawn(move || {
+        let config_path = ConfigPath::detect();
+        let config = UiConfig::load(config_path.file());
+        let Some(definition) = config.config.devices.iter().find(|device| device.id == device_id)
+        else {
+            let _ = tx.unbounded_send(ShellEvent::KeyReady(Err(format!(
+                "device {device_id} is not configured"
+            ))));
+            return;
+        };
+        let result = if key {
+            devices::install_key(
+                definition.ssh_user.as_deref(),
+                &definition.local_host,
+                definition
+                    .helper
+                    .as_deref()
+                    .unwrap_or(devices::DEFAULT_HELPER),
+                config_path.file(),
+            )
+        } else {
+            deploy_helper(definition.ssh_user.as_deref(), &definition.local_host)
+        };
+        let _ = tx.unbounded_send(ShellEvent::KeyReady(result));
+    });
+}
+
+/// Copies the read-only collector next to the helper path on the device and
+/// verifies it answers `--json` once.
+fn deploy_helper(user: Option<&str>, host: &str) -> Result<String, String> {
+    let host = devices::probe_command(user, host, devices::DEFAULT_HELPER, None)
+        .map(|_| host.to_string())
+        .map_err(|error| format!("device host is unsafe: {error}"))?;
+    let helper_local = local_helper_binary().ok_or(
+        "fleet-helper is not built; run `cargo build --release -p fleet-helper` first",
+    )?;
+    let target = match user {
+        Some(user) => format!("{user}@{host}"),
+        None => host.clone(),
+    };
+    let mut scp = std::process::Command::new("scp");
+    scp.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"])
+        .arg(&helper_local)
+        .arg(format!("{target}:/tmp/fleet-helper"));
+    let status = scp.status().map_err(|error| format!("scp: {error}"))?;
+    if !status.success() {
+        return Err("helper copy refused; check your SSH access to the device".into());
+    }
+    let mut ssh = std::process::Command::new("ssh");
+    ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8"])
+        .arg(&target)
+        .args([
+            "install -m 700 /tmp/fleet-helper $HOME/.local/bin/fleet-helper && rm -f /tmp/fleet-helper && $HOME/.local/bin/fleet-helper --json >/dev/null && echo ok",
+        ]);
+    let output = ssh.output().map_err(|error| format!("ssh: {error}"))?;
+    if output.status.success() {
+        Ok(format!("fleet-helper installed at {}/.local/bin/fleet-helper", target))
+    } else {
+        Err(format!(
+            "helper install failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+/// The fleet-helper binary built next to this executable.
+fn local_helper_binary() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let sibling = exe.parent()?.join(if cfg!(target_os = "macos") {
+        "fleet-helper"
+    } else {
+        "fleet-helper"
+    });
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    None
+}
+
+/// Probes configured remote devices through SSH and the read-only helper.
+fn spawn_device_prober(paths: Arc<ConfigPath>, tx: UnboundedSender<ShellEvent>) {
+    std::thread::spawn(move || {
+        const PROBE_INTERVAL: Duration = Duration::from_secs(10);
+        let mut last_probe = Instant::now() - PROBE_INTERVAL;
+        let mut seen_epoch = panels::PROBE_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+        loop {
+            if !DASHBOARD_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            let epoch = panels::PROBE_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+            let due = last_probe.elapsed() >= PROBE_INTERVAL || epoch != seen_epoch;
+            if !due {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            seen_epoch = epoch;
+            last_probe = Instant::now();
+            let config = UiConfig::load(paths.file());
+            for definition in config.config.devices.iter().filter(|device| !device.is_self) {
+                if tx.is_closed() {
+                    return;
+                }
+                let helper = definition
+                    .helper
+                    .clone()
+                    .unwrap_or_else(|| devices::DEFAULT_HELPER.to_string());
+                let key = {
+                    let path = devices::private_key_path(paths.file());
+                    path.is_file().then_some(path)
+                };
+                let mut status = DeviceStatus::from_def(definition);
+                status.probed_at = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs_f64())
+                        .unwrap_or(0.0),
+                );
+                match devices::probe_command(definition.ssh_user.as_deref(), &definition.local_host, &helper, key.as_deref()) {
+                    Ok(arguments) => {
+                        let mut command = std::process::Command::new(&arguments[0]);
+                        command.args(&arguments[1..]);
+                        match devices::run_with_timeout(command, devices_run_timeout()) {
+                            Ok(output) => match devices::parse_report(&output) {
+                                Ok(report) => {
+                                    status.state = devices::DeviceState::Ok;
+                                    status.report = Some(report);
+                                }
+                                Err(error) => {
+                                    status.state = devices::DeviceState::Unreachable;
+                                    status.error = Some(error);
+                                }
+                            },
+                            Err(error) => {
+                                status.state = devices::DeviceState::Unreachable;
+                                status.error = Some(error);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        status.state = devices::DeviceState::Unreachable;
+                        status.error = Some(error);
+                    }
+                }
+                if tx.unbounded_send(ShellEvent::DeviceProbed(status)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+fn devices_run_timeout() -> Duration {
+    Duration::from_secs(12)
 }
 
 fn open_dashboard(cx: &mut App, module: Module) {
@@ -610,7 +970,7 @@ fn show_dashboard(cx: &mut App, module: Module) {
         }
         cx.global_mut::<Shell>().dashboard = None;
     }
-    let (connected, view, sample, processes, launch_rows, snapshot) = {
+    let (connected, view, sample, processes, launch_rows, snapshot, history, groups, devices, fleet_op_result) = {
         let shell = cx.global::<Shell>();
         (
             shell.connected,
@@ -619,6 +979,10 @@ fn show_dashboard(cx: &mut App, module: Module) {
             shell.processes.clone(),
             shell.launch_rows.clone(),
             shell.snapshot.clone(),
+            Arc::clone(&shell.history),
+            Arc::clone(&shell.groups),
+            Arc::clone(&shell.devices),
+            shell.fleet_op_result.clone(),
         )
     };
     let options = WindowOptions {
@@ -642,13 +1006,15 @@ fn show_dashboard(cx: &mut App, module: Module) {
             window.focus(&focus);
             cx.observe_window_activation(window, |view: &mut DashboardView, window, cx| {
                 view.activity.active = window.is_window_active();
-                DASHBOARD_ACTIVE.store(view.activity.active, std::sync::atomic::Ordering::Relaxed);
+                // The dashboard is visible whenever its window exists; the
+                // sampler cadence follows visibility, not focus.
+                DASHBOARD_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
                 view.refresh_activity(cx);
                 cx.notify();
             }).detach();
             cx.on_release(|_, _| DASHBOARD_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed)).detach();
             let active = window.is_window_active();
-            DASHBOARD_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+            DASHBOARD_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut activity = activity::Activity::default();
             activity.active = active;
             DashboardView {
@@ -665,6 +1031,28 @@ fn show_dashboard(cx: &mut App, module: Module) {
                 scroll: gpui::ScrollHandle::new(),
                 snapshot,
                 topology: None,
+                history,
+                groups,
+                process_selected: None,
+                group_filter: None,
+                groups_editor_open: false,
+                group_edit_index: None,
+                group_form_field: 0,
+                group_draft_name: String::new(),
+                group_draft_patterns: String::new(),
+                devices,
+                device_selected: None,
+                device_form_open: false,
+                device_form_edit: None,
+                device_draft_id: String::new(),
+                device_draft_name: String::new(),
+                device_draft_host: String::new(),
+                device_draft_user: String::new(),
+                device_draft_helper: String::new(),
+                device_form_field: 0,
+                pair_generated: panels::cached_public_key().is_some(),
+                pair_confirm: false,
+                pair_result: fleet_op_result,
             }
         })
     }) {
@@ -695,6 +1083,23 @@ fn push_dashboard(cx: &mut App) {
         dash.processes = shell.processes.clone();
         dash.launch_rows = shell.launch_rows.clone();
         dash.snapshot = shell.snapshot.clone();
+        dash.groups = Arc::clone(&shell.groups);
+        dash.devices = Arc::clone(&shell.devices);
+        if dash.process_selected.is_none() && !dash.processes.is_empty() {
+            let top = dash
+                .processes
+                .iter()
+                .max_by(|a, b| a.cpu_pct.partial_cmp(&b.cpu_pct).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some(row) = top {
+                dash.process_selected = Some((row.pid, row.name.clone()));
+            }
+        }
+        if dash.pair_result != shell.fleet_op_result {
+            dash.pair_result = shell.fleet_op_result.clone();
+            if dash.pair_result.is_some() {
+                dash.pair_generated = panels::cached_public_key().is_some();
+            }
+        }
         view_cx.notify();
     });
 }
@@ -767,10 +1172,11 @@ fn push_popover_status(cx: &mut App) {
     }
 }
 
-const DASHBOARD_ROUTES: [(&str, Module); 7] = [
+const DASHBOARD_ROUTES: [(&str, Module); 8] = [
     ("activity", Module::Activity),
     ("overview", Module::Overview),
     ("processes", Module::Processes),
+    ("devices", Module::Devices),
     ("storage", Module::Storage),
     ("services", Module::Services),
     ("events", Module::Events),
@@ -804,6 +1210,7 @@ fn set_app_menus(cx: &mut App, sections: MenuSections) {
     if sections.processes {
         view_items.push(MenuItem::action("Processes", ShowProcesses));
     }
+    view_items.push(MenuItem::action("Devices", ShowDevices));
     view_items.push(MenuItem::action("Storage", ShowStorage));
     if sections.services {
         view_items.push(MenuItem::action("Services", ShowServices));
@@ -865,7 +1272,7 @@ fn main() {
     }
     if args.iter().any(|a| a == "--help") {
         println!(
-            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              activity, overview, processes, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
+            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              activity, overview, processes, devices, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
         );
         #[cfg(target_os = "macos")]
         println!("  --review    open the Dashboard in review mode (no Dock icon)\n");
@@ -922,18 +1329,20 @@ fn main() {
             gpui::KeyBinding::new("cmd-0", OpenDashboard, None),
             gpui::KeyBinding::new("cmd-1", ShowOverview, None),
             gpui::KeyBinding::new("cmd-2", ShowProcesses, None),
-            gpui::KeyBinding::new("cmd-3", ShowStorage, None),
-            gpui::KeyBinding::new("cmd-4", ShowServices, None),
-            gpui::KeyBinding::new("cmd-5", ShowEvents, None),
-            gpui::KeyBinding::new("cmd-6", ShowLaunchServices, None),
-            gpui::KeyBinding::new("cmd-7", ShowActivity, None),
+            gpui::KeyBinding::new("cmd-3", ShowDevices, None),
+            gpui::KeyBinding::new("cmd-4", ShowStorage, None),
+            gpui::KeyBinding::new("cmd-5", ShowServices, None),
+            gpui::KeyBinding::new("cmd-6", ShowEvents, None),
+            gpui::KeyBinding::new("cmd-7", ShowLaunchServices, None),
+            gpui::KeyBinding::new("cmd-8", ShowActivity, None),
             gpui::KeyBinding::new("ctrl-1", ShowOverview, None),
             gpui::KeyBinding::new("ctrl-2", ShowProcesses, None),
-            gpui::KeyBinding::new("ctrl-3", ShowStorage, None),
-            gpui::KeyBinding::new("ctrl-4", ShowServices, None),
-            gpui::KeyBinding::new("ctrl-5", ShowEvents, None),
-            gpui::KeyBinding::new("ctrl-6", ShowLaunchServices, None),
-            gpui::KeyBinding::new("ctrl-7", ShowActivity, None),
+            gpui::KeyBinding::new("ctrl-3", ShowDevices, None),
+            gpui::KeyBinding::new("ctrl-4", ShowStorage, None),
+            gpui::KeyBinding::new("ctrl-5", ShowServices, None),
+            gpui::KeyBinding::new("ctrl-6", ShowEvents, None),
+            gpui::KeyBinding::new("ctrl-7", ShowLaunchServices, None),
+            gpui::KeyBinding::new("ctrl-8", ShowActivity, None),
             gpui::KeyBinding::new("cmd-r", RefreshProbes, None),
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
@@ -954,6 +1363,9 @@ fn main() {
         });
         cx.on_action(|_: &ShowProcesses, cx: &mut App| {
             open_dashboard(cx, Module::Processes)
+        });
+        cx.on_action(|_: &ShowDevices, cx: &mut App| {
+            open_dashboard(cx, Module::Devices)
         });
         cx.on_action(|_: &ShowStorage, cx: &mut App| {
             open_dashboard(cx, Module::Storage)
@@ -1015,6 +1427,10 @@ fn main() {
             dashboard: None,
             processes: Arc::default(),
             launch_rows: Vec::new(),
+            history: Arc::default(),
+            groups: Arc::new(config.config.groups.clone()),
+            devices: Arc::default(),
+            fleet_op_result: None,
             config_path: Arc::clone(&config_path),
             config,
             tx: Some(tx.clone()),
@@ -1025,6 +1441,7 @@ fn main() {
             #[cfg(target_os = "linux")]
             _tray: tray,
         });
+        reconcile_devices(cx);
         #[cfg(target_os = "macos")]
         {
             welcome::init(cx, onboarding, |cx| open_dashboard(cx, Module::Overview));
@@ -1037,7 +1454,8 @@ fn main() {
 
         controller::spawn(tx.clone());
 
-        spawn_process_sampler(config_path, stamp, interval, tx.clone());
+        spawn_process_sampler(config_path.clone(), stamp, interval, tx.clone());
+        spawn_device_prober(config_path.clone(), tx.clone());
 
         std::thread::spawn(move || {
             let mut sampler = sampler::Sampler::new();
@@ -1135,6 +1553,7 @@ mod mac_status {
             15 => ShellEvent::ReplayWelcome,
             16 => ShellEvent::ShowCliSetup,
             17 => ShellEvent::ShowModule(super::Module::Activity),
+            18 => ShellEvent::ShowModule(super::Module::Devices),
             _ => return,
         };
         send(event);
@@ -1194,11 +1613,12 @@ mod mac_status {
             add_menu_item(menu, target, "Open Dashboard", action, 4, "0", true);
             add_separator(menu);
             add_menu_item(menu, target, "Monitor This Mac", action, 0, "", false);
-            add_menu_item(menu, target, "Local activity", action, 17, "7", true);
+            add_menu_item(menu, target, "Local activity", action, 17, "8", true);
             add_menu_item(menu, target, "Overview", action, 5, "", true);
             if sections.processes {
                 add_menu_item(menu, target, "Processes", action, 6, "", true);
             }
+            add_menu_item(menu, target, "Devices", action, 18, "", true);
             add_menu_item(menu, target, "Storage", action, 7, "", true);
             add_separator(menu);
             add_menu_item(menu, target, "Background Work", action, 0, "", false);
@@ -1595,6 +2015,7 @@ mod linux_tray {
                 ));
             }
             menu.extend([
+                entry("Devices".into(), ShellEvent::ShowModule(Module::Devices)),
                 entry(
                     "Storage".into(),
                     ShellEvent::ShowModule(Module::Storage),
