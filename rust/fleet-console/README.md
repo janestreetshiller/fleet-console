@@ -32,11 +32,10 @@ What exists in this scaffold:
   gauges, Disk cell grid, Network rate bars), a Dashboard button, and
   Quit; a Quit item also sits in the tray menu (Linux) / right-click
   menu (macOS), and on Cmd-Q / Ctrl-Q.
-- Dashboard (`src/dashboard.rs`): a window with the six Swift modules
-  in order — Overview (Agent awareness), Processes, Storage, Services
-  (Operations), Events, Launch Services (Plists) — opened with ⌘0 or
-  the popover's Dashboard button and switched with ⌘1 to ⌘6 or the
-  View menu. Overview, Services, and Events render the controller
+- Dashboard (`src/dashboard.rs`): seven tabs — Overview, Processes,
+  Storage, Services, Events, Launch Services and Local activity. Click a tab,
+  cycle with Ctrl-Tab / Ctrl-Shift-Tab, or use Ctrl-1 to Ctrl-7 (also Cmd
+  on macOS). Overview, Services, and Events render the controller
   snapshot; Processes shows the top local processes from a configurable
   sampler (4 seconds by default); Storage lists mounted disks; Launch Services
   reads `launchctl list` (macOS) or `systemctl --user` (Linux).
@@ -127,8 +126,12 @@ are passed literally. For example, an MCP client can launch
 a systemd user session and writable cgroup v2 CPU control. It is not a sandbox.
 Run only programs you trust. Only one CPU grant can be active per state root.
 
-In CPU, **Limit CPU time** gives the job and its children a combined 20% of
-one core. Restore removes that limit. If the supervising CLI dies, a separate
+In **Processes** or **Local activity → CPU**, check the job name and PID.
+Adjust its proposed cap with − / + or Ctrl-Left / Right (add Shift for 10-point
+steps). Apply with Ctrl-Enter. The job and its children share 1–100% of one
+core, subject to the kernel's minimum quota. The first proposal is 20%.
+**Restore** (Ctrl-Backspace) removes the cap; 100% still limits a multi-core
+job to one core. If the supervising CLI dies, a separate
 guardian restores the budget; the job still has its deadline. Fleet cannot
 attach to an existing PID, change the GPU policy of an agent, or launch a
 command through MCP. The diagnostic commands `fleet-agent benchmark cpu 30`
@@ -155,6 +158,27 @@ request ID on retries. Read `fleet-agent result ID` or call `fleet_result`
 with `{"requestId":"ID"}`. Only `verified` confirms the effect. If interrupted
 with a pending receipt, inspect again rather than assuming success.
 Keep both Linux executables side by side and use the same state root.
+
+`fleet-agent inspect cpu 37` or `fleet_inspect` with
+`{"resource":"cpu","cpuPercent":37}` previews a 37% cap. The top-level
+`cpuPercent` is the current cap, not measured use. Zero means original policy;
+an absent field means no grant. Preview 0 to restore. A `limitCpu` request
+requires the explicit `cpuPercent` from the preview.
+
+### Local Open Sound Control
+
+`fleet-agent serve --osc` prints its private Unix stream socket path on stderr.
+Use one OSC 1.0 message per connection, with a four-byte big-endian length
+(maximum 4096 bytes). Replies use the same framing, `/fleet/reply ,s` with a
+JSON string containing the result or `error`. No UDP or remote listener.
+
+- `/fleet/cpu/inspect ,` reads the current job. Supply `,i` with 1–100 or
+  0 to preview a specific cap or restore.
+- `/fleet/cpu/set ,sssiT` takes the preview's `target`, `expectedRevision`,
+  `requestId`, the requested integer level, and explicit OSC true (no payload
+  for `T`). Only send after approval. Keep the same ID and level on retries.
+- `/fleet/result ,s` reads a receipt by ID. Only `verified` confirms the change.
+  Inspect again before adjusting further; a stale revision cannot change a job.
 
 Build:
 

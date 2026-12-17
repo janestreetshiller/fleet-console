@@ -1,5 +1,6 @@
 //! Local Fleet Agent policy. Only the local CLI may launch a new workload.
 mod cache;
+mod osc;
 #[cfg(target_os = "linux")]
 mod workload;
 
@@ -61,6 +62,7 @@ fn preview(resource: Resource, target: String, expected_revision: String, grant:
         target,
         expected_revision,
         grant,
+        cpu_percent: None,
         request_id: format!("{}-{}", std::process::id(), now().as_nanos()),
         confirm: false,
     }
@@ -133,6 +135,14 @@ impl Agent {
         Ok(receipt)
     }
 
+    /// Processes already has a sampler. Only query a workload that opted in.
+    pub fn controlled_cpu(&self) -> Result<Option<Issue>> {
+        #[cfg(target_os = "linux")]
+        return self.job(Resource::Cpu)?.map(|job| job.issue(self)).transpose();
+        #[cfg(not(target_os = "linux"))]
+        Ok(None)
+    }
+
     fn observe(&self, resource: Resource) -> Result<Issue> {
         match resource {
             Resource::Storage => return self.storage(resource),
@@ -180,6 +190,7 @@ impl Agent {
                 _ => "Read only. No Fleet-owned workload has granted control.",
             }.into(),
             preview: None,
+            cpu_percent: None,
         })
     }
 
@@ -213,7 +224,12 @@ impl Agent {
         save(&self.root, &path, &serde_json::to_vec(&record)?, false)?;
         let r = &record.request;
         let result = (|| -> Result<()> {
-            let before = self.observe(r.resource)?;
+            let mut before = self.observe(r.resource)?;
+            if r.resource == Resource::Cpu {
+                record.status = "denied".into();
+                let level = r.cpu_level().context("Invalid CPU grant or percent")?;
+                before.plan_cpu(level).map_err(anyhow::Error::msg)?;
+            }
             record.before = Some(before.reading);
             let Some(plan) = before.preview else {
                 record.status = "denied".into();
@@ -222,6 +238,7 @@ impl Agent {
             if plan.target != r.target
                 || plan.expected_revision != r.expected_revision
                 || plan.grant != r.grant
+                || plan.cpu_percent != r.cpu_percent
             {
                 record.status = "denied".into();
                 return Err(anyhow!("Stale target, revision or grant. Inspect again."));

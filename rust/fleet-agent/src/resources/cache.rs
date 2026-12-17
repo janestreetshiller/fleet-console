@@ -148,6 +148,7 @@ impl Agent {
                     "Use fleet-agent run --grant-cpu 60 --cache-output -- COMMAND for non-sensitive output."
                 }.into(),
                 preview: None,
+                cpu_percent: None,
             });
         }
         let disk = activity::volume(&self.root);
@@ -169,6 +170,7 @@ impl Agent {
                 effect: "Read only. Fleet can only remove a copy it can rebuild from its archive."
                     .into(),
                 preview: None,
+                cpu_percent: None,
             });
         }
         let state = self.copy_state(resource)?;
@@ -226,6 +228,7 @@ impl Agent {
             ),
             effect: effect.into(),
             preview: Some(preview(resource, state.hash, state.revision, grant)),
+            cpu_percent: None,
         })
     }
 

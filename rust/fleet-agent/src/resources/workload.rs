@@ -100,12 +100,32 @@ fn identity(pid: u32, resource: Resource) -> Result<String> {
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Budget {
+    Cpu(u8), // 0 restores the original policy, distinct from a one-core cap.
+    Gpu { limited: bool },
+}
+
+impl Budget {
+    fn requested(r: &Request) -> Result<Self> {
+        match (r.resource, r.grant) {
+            (Resource::Cpu, _) => Ok(Self::Cpu(r.cpu_level().context("Invalid CPU level")?)),
+            (Resource::Gpu, Grant::LimitGpu | Grant::RestoreGpu) if r.cpu_percent.is_none() => {
+                Ok(Self::Gpu {
+                    limited: r.grant == Grant::LimitGpu,
+                })
+            }
+            _ => bail!("Invalid workload grant"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct State {
     revision: u64,
     units: u64,
     active_us: u64,
-    limited: bool,
+    budget: Budget,
     device: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     run: Option<Run>,
@@ -119,26 +139,8 @@ pub(super) struct Job {
 }
 
 impl Job {
-    fn grant(&self) -> Grant {
-        match (self.resource, self.state.limited) {
-            (Resource::Cpu, false) => Grant::LimitCpu,
-            (Resource::Cpu, true) => Grant::RestoreCpu,
-            (Resource::Gpu, false) => Grant::LimitGpu,
-            (Resource::Gpu, true) => Grant::RestoreGpu,
-            _ => unreachable!(),
-        }
-    }
-    fn policy(&self) -> &'static str {
-        match self.grant() {
-            Grant::LimitCpu => "One core",
-            Grant::RestoreCpu => "20% time budget",
-            Grant::LimitGpu => "60 fps cap",
-            Grant::RestoreGpu => "8 fps cap",
-            _ => unreachable!(),
-        }
-    }
     pub(super) fn issue(&self, agent: &Agent) -> Result<Issue> {
-        if let Some(run) = &self.state.run {
+        let (title, reading, cause) = if let Some(run) = &self.state.run {
             let start = Instant::now();
             std::thread::sleep(Duration::from_millis(250));
             let sample = agent.job(self.resource)?.context("Agent ended")?;
@@ -149,69 +151,82 @@ impl Job {
             let cpu = sample.state.active_us.saturating_sub(self.state.active_us) as f64
                 / start.elapsed().as_secs_f64()
                 / 10_000.;
-            let (policy, effect) = if self.state.limited {
-                (
-                    "20% of one core",
-                    "Remove Fleet’s CPU limit. The job keeps its original deadline.",
-                )
-            } else {
-                ("No Fleet limit", "Limit this job and its children to 20% of one core. Other jobs keep their settings.")
-            };
-            return Ok(Issue {
-                resource: self.resource,
-                title: format!("{} · PID {}", self.state.device, run.pid),
-                reading: format!("{cpu:.1}% CPU · {policy}"),
-                cause: "This agent run granted CPU control. Fleet restores the original budget if its supervisor exits.".into(),
-                effect: effect.into(),
-                preview: Some(preview(self.resource, self.target.clone(), self.state.revision.to_string(), self.grant())),
-            });
-        }
-        let (label, reading, effect) = if self.resource == Resource::Cpu {
-            let rows = activity::processes();
-            let row = rows
-                .iter()
-                .find(|p| p.pid == self.pid)
-                .context("CPU workload ended")?;
             (
-                "SHA-256 benchmark",
-                format!("{:.1}% CPU", row.cpu),
-                if self.state.limited {
-                    "Return this benchmark to one full core."
-                } else {
-                    "Give this benchmark 4 ms in every 20 ms. Other processes keep their settings."
-                },
+                format!("{} · PID {}", self.state.device, run.pid),
+                format!("{cpu:.1}% CPU"),
+                "This job granted CPU control. Fleet restores its original budget if the supervisor exits.".into(),
             )
         } else {
+            let (label, reading) = match self.state.budget {
+                Budget::Cpu(_) => {
+                    let rows = activity::processes();
+                    let row = rows
+                        .iter()
+                        .find(|p| p.pid == self.pid)
+                        .context("CPU workload ended")?;
+                    ("SHA-256 benchmark", format!("{:.1}% CPU", row.cpu))
+                }
+                Budget::Gpu { .. } => (
+                    "Render benchmark",
+                    activity::gpu(Some(self.pid))
+                        .unwrap_or_else(|| "GPU sensor unavailable".into()),
+                ),
+            };
+            ensure!(
+                identity(self.pid, self.resource)? == self.target,
+                "Workload identity changed"
+            );
             (
-                "Render benchmark",
-                activity::gpu(Some(self.pid)).unwrap_or_else(|| "GPU sensor unavailable".into()),
-                if self.state.limited {
-                    "Restore the renderer’s 60 fps cap."
-                } else {
-                    "Lower only this renderer’s frame rate from 60 to 8 fps."
-                },
+                format!("{label} · PID {}", self.pid),
+                reading,
+                format!(
+                    "Fleet Agent is measuring {}. Only this run has opted in.",
+                    self.state.device
+                ),
             )
         };
-        ensure!(
-            identity(self.pid, self.resource)? == self.target,
-            "Workload identity changed"
-        );
-        Ok(Issue {
-            resource: self.resource,
-            title: format!("{label} · PID {}", self.pid),
-            reading: format!("{reading} · {}", self.policy()),
-            cause: format!(
-                "Fleet Agent is measuring {}. Only this run has opted in.",
-                self.state.device
+        let (policy, grant, effect, cpu_percent) = match self.state.budget {
+            Budget::Cpu(n) => {
+                let policy = if n == 0 {
+                    "Original CPU policy".into()
+                } else {
+                    format!("{n}% of one core")
+                };
+                (policy, Grant::LimitCpu, "", Some(n))
+            }
+            Budget::Gpu { limited: true } => (
+                "8 fps cap".into(),
+                Grant::RestoreGpu,
+                "Restore the renderer’s 60 fps cap.",
+                None,
             ),
+            Budget::Gpu { limited: false } => (
+                "60 fps cap".into(),
+                Grant::LimitGpu,
+                "Lower only this renderer’s frame rate from 60 to 8 fps.",
+                None,
+            ),
+        };
+        let mut issue = Issue {
+            resource: self.resource,
+            title,
+            reading: format!("{reading} · {policy}"),
+            cause,
             effect: effect.into(),
+            cpu_percent,
             preview: Some(preview(
                 self.resource,
                 self.target.clone(),
                 self.state.revision.to_string(),
-                self.grant(),
+                grant,
             )),
-        })
+        };
+        if let Some(current) = cpu_percent {
+            issue
+                .plan_cpu(if current == 0 { 20 } else { 0 })
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(issue)
     }
 }
 
@@ -273,9 +288,9 @@ impl Agent {
                         .parse::<u64>()?
                         .checked_add(1)
                         .context("Invalid revision")?
-                && check.grant() != r.grant
+                && check.state.budget == Budget::requested(r)?
                 && check.state.revision == started.state.revision
-                && check.state.limited == started.state.limited
+                && check.state.budget == started.state.budget
                 // Idle agents may be waiting for input. The guardian reads the
                 // pinned kernel quota on every exchange, not a cached policy.
                 && (check.state.run.is_some() || check.state.units > started.state.units),
@@ -300,6 +315,7 @@ fn respond(
     }
     if let Some(r) = change {
         let reservation = agent.read_receipt(&r.request_id)?;
+        let budget = Budget::requested(&r)?;
         ensure!(
             reservation.status == "pending"
                 && reservation.request == r
@@ -307,13 +323,13 @@ fn respond(
                 && r.resource == job.resource
                 && r.target == job.target
                 && r.expected_revision == job.state.revision.to_string()
-                && r.grant == job.grant(),
+                && budget != job.state.budget,
             "Invalid work grant"
         );
         if let Some(scope) = scope {
-            scope.apply(job)?;
+            scope.apply(job, budget)?;
         }
-        job.state.limited = !job.state.limited;
+        job.state.budget = budget;
         job.state.revision += 1;
     }
     serde_json::to_writer(socket, &job.state)?;
@@ -345,7 +361,11 @@ pub(super) fn benchmark(
             revision: 0,
             units: 0,
             active_us: 0,
-            limited: false,
+            budget: if renderer.is_some() {
+                Budget::Gpu { limited: false }
+            } else {
+                Budget::Cpu(0)
+            },
             device,
             run: None,
         },
@@ -378,14 +398,23 @@ pub(super) fn benchmark(
         if let Some(renderer) = &renderer {
             renderer.frame(job.state.units)?;
             job.state.units += 1;
-            next = frame + Duration::from_secs_f64(1. / if job.state.limited { 8. } else { 60. });
+            let Budget::Gpu { limited } = job.state.budget else {
+                unreachable!()
+            };
+            next = frame + Duration::from_secs_f64(1. / if limited { 8. } else { 60. });
         } else {
-            while frame.elapsed() < Duration::from_millis(4) {
+            let Budget::Cpu(n) = job.state.budget else {
+                unreachable!()
+            };
+            let percent = if n == 0 { 100 } else { n };
+            // Keep the period below the verification sample even at a 1% cap.
+            let slice = Duration::from_millis(u64::from(percent.min(4)));
+            while frame.elapsed() < slice {
                 std::hint::black_box(Sha256::digest(std::hint::black_box(&data[..])));
                 job.state.units += 1;
             }
             // Account for the last hash crossing the end of the slice.
-            next = frame + frame.elapsed() * if job.state.limited { 5 } else { 1 };
+            next = frame + frame.elapsed() * 100 / u32::from(percent);
         }
         job.state.active_us += frame.elapsed().as_micros() as u64;
     }

@@ -601,9 +601,8 @@ fn open_dashboard(cx: &mut App, module: Module) {
 fn show_dashboard(cx: &mut App, module: Module) {
     if let Some(handle) = cx.global::<Shell>().dashboard {
         let updated = handle.update(cx, |view, window, view_cx| {
-            view.module = module;
+            view.select_module(module, view_cx);
             window.activate_window();
-            view_cx.notify();
         });
         if updated.is_ok() {
             request_launch_services(cx);

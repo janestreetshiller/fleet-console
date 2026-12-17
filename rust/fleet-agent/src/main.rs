@@ -12,7 +12,9 @@ const USAGE: &str = "fleet-agent — the FleetConsole resident operations agent
 USAGE:
     fleet-agent serve                    MCP stdio server (JSON-RPC 2.0)
     fleet-agent serve --resources        only fleet_inspect, fleet_resolve and fleet_result
+    fleet-agent serve --osc              private local OSC process controls
     fleet-agent inspect storage|cpu|gpu|agent-cache  local reading and exact action preview
+    fleet-agent inspect cpu PERCENT      preview 1–100% of one core, or 0 to restore
     fleet-agent run --grant-cpu SEC [--cache-output] -- COMMAND [ARG ...]
         Run a new noninteractive Linux job for up to 1–86400 s (systemd user scope).
         Allow CPU limit/restore. Optionally archive successful, non-sensitive stdout (≤8 MiB).
@@ -53,6 +55,15 @@ fn main() -> ExitCode {
         },
         Some("serve") if args.len() == 1 => cmd_serve(false),
         Some("serve") if args[1..] == ["--resources"] => cmd_serve(true),
+        Some("serve") if args[1..] == ["--osc"] => {
+            match Agent::local().and_then(|agent| agent.serve_osc()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("fleet-agent: {error:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("inspect" | "resolve" | "result" | "capture" | "benchmark") => {
             match local_command(&args) {
                 Ok(value) => {
@@ -89,6 +100,9 @@ fn local_command(args: &[String]) -> anyhow::Result<serde_json::Value> {
             return agent.benchmark(resource, duration.parse()?);
         }
         ("inspect", [kind]) => ("fleet_inspect", json!({"resource":kind})),
+        ("inspect", [kind, n]) if kind == "cpu" => (
+            "fleet_inspect", json!({"resource":"cpu","cpuPercent":n.parse::<u8>()?}),
+        ),
         ("resolve", [request]) => ("fleet_resolve", serde_json::from_str(request)?),
         ("result", [id]) => ("fleet_result", json!({"requestId":id})),
         _ => anyhow::bail!("Invalid arguments. See fleet-agent --help"),

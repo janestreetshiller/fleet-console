@@ -52,8 +52,8 @@ pub(super) struct Scope {
     quota: File,
     stats: File,
     original: String,
-    limit: String,
-    changed: bool,
+    period: u64,
+    limit: Option<String>,
 }
 
 impl Scope {
@@ -77,8 +77,8 @@ impl Scope {
             quota,
             stats,
             original,
-            limit: format!("{} {period}", period / 5),
-            changed: false,
+            period,
+            limit: None,
         })
     }
 
@@ -92,11 +92,7 @@ impl Scope {
                 && membership(&proc, &run.scope)?.is_some(),
             "Agent exited or changed owner or scope"
         );
-        let expected = if job.state.limited {
-            &self.limit
-        } else {
-            &self.original
-        };
+        let expected = self.limit.as_ref().unwrap_or(&self.original);
         ensure!(
             read_kernel(&self.quota)? == *expected,
             "CPU quota changed outside Fleet"
@@ -122,26 +118,41 @@ impl Scope {
         Ok(())
     }
 
-    pub(super) fn apply(&mut self, job: &Job) -> Result<()> {
+    pub(super) fn apply(&mut self, job: &Job, budget: Budget) -> Result<()> {
         self.verify(job)?;
-        if job.state.limited {
-            self.set(&self.original)?;
-            self.changed = false;
+        let Budget::Cpu(percent) = budget else {
+            bail!("Not a CPU scope")
+        };
+        let next = if percent == 0 {
+            None
         } else {
-            self.changed = true;
-            if let Err(error) = self.set(&self.limit) {
+            let quota = self.period * u64::from(percent) / 100;
+            ensure!(
+                quota >= 1000,
+                "CPU cap below the kernel minimum for this period"
+            );
+            Some(format!("{quota} {}", self.period))
+        };
+        let value = next.as_ref().unwrap_or(&self.original);
+        if let Err(error) = self.set(value) {
+            // If the write landed but readback failed, retain ownership of the new quota.
+            if read_kernel(&self.quota)? == *value {
+                self.limit = next;
                 self.restore()?;
-                return Err(error);
             }
+            return Err(error);
         }
+        self.limit = next;
         Ok(())
     }
 
     fn restore(&mut self) -> Result<()> {
-        if self.changed && read_kernel(&self.quota)? == self.limit {
-            self.set(&self.original)?;
+        if let Some(limit) = &self.limit {
+            if read_kernel(&self.quota)? == *limit {
+                self.set(&self.original)?;
+            }
+            self.limit = None;
         }
-        self.changed = false;
         Ok(())
     }
 }
@@ -192,7 +203,7 @@ fn monitor(
             revision: 0,
             units: 0,
             active_us: 0,
-            limited: false,
+            budget: Budget::Cpu(0),
             device,
             run: Some(run),
         },

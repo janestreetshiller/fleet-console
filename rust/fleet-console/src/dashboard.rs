@@ -26,13 +26,13 @@ pub enum Module {
 impl Module {
     pub fn all() -> [Module; 7] {
         [
-            Module::Activity,
             Module::Overview,
             Module::Processes,
             Module::Storage,
             Module::Services,
             Module::Events,
             Module::LaunchServices,
+            Module::Activity,
         ]
     }
 
@@ -163,7 +163,7 @@ pub(crate) struct TopologyCache {
     selected: Option<SharedString>,
 }
 
-const SIDEBAR_WIDTH: f32 = 180.0;
+const TRAY_INSET: f32 = 8.0;
 const CONTENT_PADDING: f32 = 16.0;
 const INSPECTOR_WIDTH: f32 = 270.0;
 const MAP_GAP: f32 = 10.0;
@@ -585,7 +585,7 @@ impl DashboardView {
             return body.child("No agent sessions or registry activity in this snapshot.");
         }
         let window_size = window.viewport_size();
-        let content_width = (f32::from(window_size.width) - SIDEBAR_WIDTH - CONTENT_PADDING * 2.0).max(1.0);
+        let content_width = (f32::from(window_size.width) - (TRAY_INSET + CONTENT_PADDING) * 2.0).max(1.0);
         let wide = content_width >= 780.0;
         let width = content_width - if wide { INSPECTOR_WIDTH + MAP_GAP } else { 0.0 };
         let height = (f32::from(window_size.height) * 0.57).clamp(220.0, 720.0);
@@ -657,9 +657,7 @@ impl DashboardView {
             [("overview-services", "Services", Module::Services), ("overview-processes", "Processes", Module::Processes),
                 ("overview-events", "Events", Module::Events)].into_iter().map(|(id, label, module)| {
                 map_button(id, label).on_click(cx.listener(move |view, _, _, cx| {
-                    view.module = module;
-                    view.scroll.set_offset(Point::default());
-                    cx.notify();
+                    view.select_module(module, cx);
                 }))
             }),
         ));
@@ -725,7 +723,7 @@ impl DashboardView {
                 cx.notify();
             })));
         }
-        body = body.child(tools).child(div().flex()
+        body = body.child(self.process_budget(cx)).child(tools).child(div().flex()
             .child(cell("PID".into(), 88., 0xBDBBB6))
             .child(cell("Process".into(), 230., 0xBDBBB6))
             .child(cell("UID".into(), 74., 0xBDBBB6))
@@ -736,7 +734,7 @@ impl DashboardView {
             return body.child(if self.processes.is_empty() {"Waiting for a process sample…"} else {"No matching process"});
         }
         let processes = Arc::clone(&self.processes);
-        let height = (f32::from(window.viewport_size().height) - 156.).max(120.);
+        let height = (f32::from(window.viewport_size().height) - 248.).max(120.);
         body.child(uniform_list("process-list", rows.len(), move |range, _, _| {
             rows[range].iter().map(|index| {
                 let row = &processes[*index];
@@ -958,45 +956,62 @@ impl DashboardView {
     }
 }
 
+impl DashboardView {
+    pub(crate) fn select_module(&mut self, module: Module, cx: &mut Context<Self>) {
+        if self.module != module {
+            self.module = module;
+            self.scroll.set_offset(Point::default());
+            cx.notify();
+        }
+    }
+
+    fn tab_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if key.key != "tab" || !key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+            return;
+        }
+        let tabs = Module::all();
+        let current = tabs.iter().position(|&m| m == self.module).unwrap();
+        let step = if key.modifiers.shift { tabs.len() - 1 } else { 1 };
+        self.select_module(tabs[(current + step) % tabs.len()], cx);
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    fn tab_tray(&self, light: bool, cx: &Context<Self>) -> impl IntoElement {
+        let (muted, seat, hover) = if light {
+            (0x55545a, 0xf5f4f1, 0xeae8e4)
+        } else {
+            (0xb6bbc7, 0x393f50, 0x292f3d)
+        };
+        div().flex().flex_none().flex_wrap().gap_x(px(4.)).px(px(TRAY_INSET))
+            .children(Module::all().into_iter().enumerate().map(|(index, module)| {
+                let active = module == self.module;
+                let mut chip = div().flex().items_center().justify_center()
+                    .h(px(28.)).px(px(12.)).rounded(px(8.)).text_size(px(13.))
+                    .child(module.nav_label());
+                if active {
+                    chip = chip.bg(rgb(seat)).font_weight(gpui::FontWeight::SEMIBOLD);
+                } else {
+                    chip = chip.text_color(rgb(muted)).hover(move |s| s.bg(rgb(hover)));
+                }
+                div().id(("module", index)).h(px(40.)).flex().items_center()
+                    .cursor_pointer().child(chip)
+                    .on_click(cx.listener(move |view, _, _, cx| view.select_module(module, cx)))
+            }))
+    }
+}
+
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_activity(cx);
         let light = self.module == Module::Activity
             && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
-        let (frame, ink, selection) = if light {
-            (0xEDEBE6, 0x20201F, 0xDCD7CE)
+        let (frame, ink, sheet) = if light {
+            (0xdedce0, 0x20201f, 0xf5f4f1)
         } else {
-            (0x1F1F1F, 0xF0EEE9, 0x3A3A3C)
+            (0x181c28, 0xf0eee9, 0x1b1b1b)
         };
-        let mut sidebar = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .p(px(12.0));
-        for module in Module::all() {
-            let selected = module == self.module;
-            sidebar = sidebar.child(
-                div()
-                    .id(gpui::SharedString::from(format!(
-                        "module-{}",
-                        module.nav_label()
-                    )))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(rgb(if selected { selection } else { frame }))
-                    .hover(move |s| s.bg(rgb(selection)))
-                    .text_size(px(13.0))
-                    .cursor_pointer()
-                    .child(module.nav_label())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.module = module;
-                        cx.notify();
-                    })),
-            );
-        }
         let content = match self.module {
             Module::Activity => self.activity_panel(window, cx).into_any_element(),
             Module::Overview => {
@@ -1011,21 +1026,27 @@ impl Render for DashboardView {
         };
         div()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::tab_keys))
             .on_key_down(cx.listener(Self::activity_keys))
             .on_key_down(cx.listener(Self::process_keys))
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .bg(rgb(frame))
             .text_color(rgb(ink))
-            .child(sidebar)
+            .child(self.tab_tray(light, cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .gap(px(12.0))
-                    .min_w_0()
+                    .min_h_0()
+                    .mx(px(TRAY_INSET))
+                    .mb(px(TRAY_INSET))
+                    .rounded(px(16.))
+                    .bg(rgb(sheet))
+                    .overflow_hidden()
                     .p(px(CONTENT_PADDING))
                     .child(div().text_size(px(17.)).child(self.module.title()))
                     .children(crate::config_warning(cx))
