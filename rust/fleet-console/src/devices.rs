@@ -225,8 +225,6 @@ pub fn probe_command(
         format!("ConnectTimeout={CONNECT_TIMEOUT}"),
         "-o".into(),
         "IdentitiesOnly=yes".into(),
-        "-o".into(),
-        "NoAutoAddKey=yes".into(),
     ];
     if let Some(key) = key {
         let key = key
@@ -504,6 +502,7 @@ mod tests {
         .unwrap();
         assert_eq!(command[0], "ssh");
         assert!(command.contains(&"BatchMode=yes".to_string()));
+        assert!(!command.iter().any(|part| part.starts_with("NoAutoAddKey")));
         assert!(command.iter().any(|part| part.starts_with("ConnectTimeout=")));
         assert_eq!(command[command.len() - 3], "--");
         assert_eq!(command[command.len() - 2], "/home/ouros-pro/.local/bin/fleet-helper");
