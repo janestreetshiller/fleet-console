@@ -1,0 +1,50 @@
+Supplemental original image-rs/image test and benchmark inputs
+
+The inputs listed in supplemental-inputs.json were omitted from the published
+image 0.25.10 crate. They are retained byte-for-byte from image-rs/image revision
+76e57184f22772dad1138e96954e57945406b15e, with their original embedded metadata.
+Every downloaded input was authenticated against its Git blob identity in that
+revision's recursive source tree; SHA-256 and byte counts are recorded separately.
+No Rust sources or declared inputs were removed or rewritten to add these assets.
+
+portrait_2.jpg
+
+Source in this distribution: tests/images/jpg/portrait_2.jpg
+Image-rs revision: 76e57184f22772dad1138e96954e57945406b15e
+Git blob: a9b70d8ab61ebfb4e74c30f836af03459fb0f265
+Original upstream contribution: Jonathan Behrens (fintelia), image-rs/image
+pull request 2328, merged as 58922fb74881cdf584ed65413b087d378b36dc9a.
+https://github.com/image-rs/image/pull/2328
+
+The contributor describes this fixture as a resized version of portrait_2.jpg
+from ianare/exif-samples, jpg/orientation, licensed under Creative Commons
+Attribution-ShareAlike 4.0 International (CC-BY-SA-4.0). The original contribution
+statement is retained in image-pull-2328.json. The original image source is:
+https://github.com/ianare/exif-samples/blob/42d88cc2a04af39bbe9c015642e16150eddc396d/jpg/orientation/portrait_2.jpg
+
+The source repository's historical license statement and JPEG/orientation notices
+are retained unmodified alongside this notice. Those notices do not name an
+individual photographer for portrait_2.jpg; no photographer identity is inferred.
+The source repository is maintained by ianare (ianare sevi); this identifies the
+source repository, not an assertion that its maintainer took the photograph.
+
+The resized image is distributed under CC-BY-SA-4.0, not public domain and not
+relicensed under the Rust crate's MIT OR Apache-2.0 terms. Full license and
+warranty-disclaimer text: CC-BY-SA-4.0.txt
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Modification history: image-rs resized the source photograph as described above.
+Ouros made no changes to the image-rs JPEG. All embedded metadata is preserved,
+including the ICC profile's notice: Copyright 2007 Apple Inc., all rights reserved.
+No endorsement by the original contributors, Apple, or Creative Commons is implied.
+
+Other supplemental inputs
+
+The existing crate LICENSE-APACHE and LICENSE-MIT are retained. This notice does
+not assert that those software licenses override independently applicable image
+rights. Any embedded copyright/attribution metadata remains in the exact files.
+The pinned upstream tree contains one asset-local license/notice file,
+tests/images/tga/testsuite/LICENSE, which is retained unmodified at that path.
+It attributes the conformance-suite material to TrueVision, Inc. and describes
+its original availability under no specific licensing terms; this is preserved
+as upstream evidence, not a new public-domain or permissive-license assertion.

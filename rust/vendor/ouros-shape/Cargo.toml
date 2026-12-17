@@ -1,0 +1,21 @@
+[package]
+name = "ouros-shape"
+version = "0.1.0"
+edition = "2021"
+description = "Platform-neutral Ouros surface geometry (Rounded and Squared families) and its software renderer."
+
+[features]
+render = ["dep:tiny-skia"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiny-skia = { version = "0.12", optional = true }
+
+[[bin]]
+name = "ouros-shape"
+required-features = ["render"]
+
+# Standalone workspace marker: keeps the parent workspace formatter,
+# test runner and checker scoped to this repository (matches vendor/gpui).
+[workspace]

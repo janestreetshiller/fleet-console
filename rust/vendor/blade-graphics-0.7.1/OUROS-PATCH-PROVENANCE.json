@@ -1,0 +1,147 @@
+{
+  "package": "blade-graphics",
+  "version": "0.7.1",
+  "source": "https://static.crates.io/crates/blade-graphics/blade-graphics-0.7.1.crate",
+  "archive_sha256": "e71cfb73b98eb9f58ee84048aa1bdf4e7497fd20c141b57523499fa066b48fed",
+  "archive_checksum_authority": "Canonical workspace Cargo.lock registry checksum, verified against downloaded archive before extraction",
+  "upstream_repository": "https://github.com/kvark/blade",
+  "upstream_revision": "88b6c64cd7a32dd933acc4e5266808a07143ce84",
+  "upstream_subdirectory": "blade-graphics",
+  "published_contents": "Complete extracted published archive, including Cargo manifests, lockfile, README, all backends, documentation and image assets; no published files removed",
+  "license": "MIT",
+  "license_supplement": {
+    "reason": "Published crate declares MIT but does not include its root workspace license file",
+    "source": "https://raw.githubusercontent.com/kvark/blade/88b6c64cd7a32dd933acc4e5266808a07143ce84/LICENSE",
+    "path": "LICENSE",
+    "sha256": "8e9e23a134d00ae1760811ca60482b2e98b2db9154ffda66e58791796aa24ca1"
+  },
+  "patch": {
+    "purpose": "Move immutable GPUI shader compilation/reflection to the build host without changing shader expressions, resource bindings or device-dependent SPIR-V versions",
+    "features": {
+      "shader-build": "Host-side deterministic complete-module validation, fixed-pipeline reflection and SPIR-V generation",
+      "precompiled-shaders": "Linux Vulkan fixed shader API instead of dynamic WGSL compiler API; other backends unchanged"
+    },
+    "modified_published_files": [
+      "Cargo.toml",
+      "src/lib.rs",
+      "src/shader.rs",
+      "src/vulkan/pipeline.rs",
+      "src/gles/mod.rs",
+      "src/vulkan/surface.rs",
+      "src/vulkan/resource.rs",
+      "src/vulkan/mod.rs",
+      "src/vulkan/command.rs",
+      "src/metal/surface.rs",
+      "src/metal/resource.rs",
+      "src/gles/egl.rs",
+      "src/gles/web.rs",
+      "src/gles/resource.rs",
+      "src/metal/command.rs",
+      "src/metal/mod.rs",
+      "src/metal/pipeline.rs",
+      "src/vulkan/init.rs"
+    ],
+    "added_source_files": [
+      "src/precompiled.rs",
+      "src/shader_build.rs",
+      "src/spirv.rs"
+    ],
+    "coverage_contract": "All16 unchanged GPUI entrypoints/layouts validate under both original capability classes, including empty baseline capabilities. Emit one full baseline SPIR-V1.3 module per entrypoint, valid for every original supported Vulkan1.1+ device including ray-query-capable devices; these fixed shaders do not use ray queries or descriptor arrays. Add the SPIR-V DontUnroll optimization hint to loops with no existing loop control, preserving shader expressions, control flow and the ordinary dynamic compiler source/API. No version-header patch, decompression or runtime copying.",
+    "source_custody_adaptation": "Parent makes original conditional backend/platform path attributes explicit cfg + literal path declarations with identical conditions, preserving Metal, Vulkan, GLES and Web selection while exposing every original source to the strict lexical custody checker.",
+    "version_authority": "https://docs.vulkan.org/guide/latest/versions.html#spir-v : Vulkan1.1 supports SPIR-V1.3 and below; later Vulkan versions are backward compatible.",
+    "surface_recovery": "Fallible surface configuration/acquisition and resize texture allocation preserve native error codes, enforce extent/image-count/usage/format/composition capabilities, release completed obsolete images before replacement, and unwind partial native resources. Configurations return effective dimensions. Vulkan allocation dispatch regressions exercise every swapchain/view/semaphore failure boundary and same-size recovery without a GPU. Unrelated buffer/pipeline creation retains the published infallible API.; bounded Vulkan pools and typed device memory exhaustion for smaller allocations",
+    "metal_api_adaptation": "Remove redundant unsafe scopes around safe objc2 Metal APIs and express encoder borrows explicitly; GPU commands, ownership and timing remain unchanged.",
+    "modified_file_hashes": [
+      {
+        "path": "Cargo.toml",
+        "upstream_sha256": "fea7997311fa97e17449c8c0e7309d709ab68880c20d4bb83d07a1f53f8fd75a",
+        "patched_sha256": "4ce8ab19439ab312fecff030f04b31f2f1f591048286eadc4800aca85ac96619"
+      },
+      {
+        "path": "src/lib.rs",
+        "upstream_sha256": "8b93874881539910ab1a67432eb3ab9f56920042fcef2f87151f7fa2ac41d27a",
+        "patched_sha256": "c8d32cc91e3b27a27e7fcca1045b0623ca1b278111f8614c9c0d002228ee6199"
+      },
+      {
+        "path": "src/shader.rs",
+        "upstream_sha256": "2aaf7cc71687dce50a55e28eb15ce5f7391c6c214077da20573b9239b5a162b5",
+        "patched_sha256": "f9df2fd3222d92e62c3a651bba568af6c6ba30f0dc1edf75e26c63eff4771a06"
+      },
+      {
+        "path": "src/vulkan/pipeline.rs",
+        "upstream_sha256": "eaf0d5c4f39bbf51f094d1fbd0b90129bbf761ad23d956648dcedc078a8a91d4",
+        "patched_sha256": "795b0117d464852539f7315f16a254ea6df7eaf80df9ae85a4917d8374b526be"
+      },
+      {
+        "path": "src/gles/mod.rs",
+        "upstream_sha256": "fcd20e635626e26b7aa085d6f815c1a4930205765e3fdfe625d6e07a47f8c9b3",
+        "patched_sha256": "0ead9c3f777e0a1351747255a45a668e9b0da426545bbb92974db668a69260e8"
+      },
+      {
+        "path": "src/vulkan/surface.rs",
+        "upstream_sha256": "b19e2d1cd64d7f8016361cbd6b4c93c874830368e32fcc18fb02a6e17ac7949b",
+        "patched_sha256": "7e6c76bd4975acc820244708d6a1bf2b5b418219c27721c434b1ee86fdab91cd"
+      },
+      {
+        "path": "src/vulkan/resource.rs",
+        "upstream_sha256": "598b676f96c0774d8b5f4ba81790aacd925904511769c5b4f915e3e137ae5f66",
+        "patched_sha256": "78485e43dc14e333fea0705eda2a07d54d3e12cdace576e01912cd8d50bbe2c9"
+      },
+      {
+        "path": "src/vulkan/mod.rs",
+        "upstream_sha256": "5bf2095eab78b35724589fe609bfa1266116745b51007ecec05379de0e45091d",
+        "patched_sha256": "b98effa94813bd2404c7a7c7d7f60a044b3283b520e0c736978535fdda6cef84"
+      },
+      {
+        "path": "src/vulkan/command.rs",
+        "upstream_sha256": "54da28d2c332a2b7e9e9bea34a29508f6427759d585fcb216077ec236aa5262c",
+        "patched_sha256": "0431bfff135eae42b506688b7be2c59b09fbde209956e86ff2423cb18360c5d5"
+      },
+      {
+        "path": "src/metal/surface.rs",
+        "upstream_sha256": "20ae073b8bcf1f5de11aeedb582bf626303c2a0204a974e95c3fce64f9d0375c",
+        "patched_sha256": "9625ca0304b78652f627ad67c123070734f2b82290c83f0a14050cae06c4fce9"
+      },
+      {
+        "path": "src/metal/resource.rs",
+        "upstream_sha256": "743cd29e3106d47e12aeb461d69325e4caa43486af0a05ab23f0d927aaf808f9",
+        "patched_sha256": "5e1fa5b50352802640a73b1170d4a54fc82e89895101e626b711dd956ccb9e41"
+      },
+      {
+        "path": "src/gles/egl.rs",
+        "upstream_sha256": "1e7eabab5b00a2293d37104047cd54ea8f7ee0243c3fb01cb49d17ca4d47bd75",
+        "patched_sha256": "d2a77c85728fc4c77630db75f138fef7a9b3cea386921e3e77527a188d0cb58c"
+      },
+      {
+        "path": "src/gles/web.rs",
+        "upstream_sha256": "5be0aacbdddc2e376995cda1b5f7146216a95cc7b626e29be785ae5f1e0b0b29",
+        "patched_sha256": "2a1d85f489ec96b9e852c2c3ac48bf158d0b80260cccdf0280d03c2fd2f22ad8"
+      },
+      {
+        "path": "src/gles/resource.rs",
+        "upstream_sha256": "a9b742de73483e22bafca47d92f9ac5a80ce4c4f751ab430d0affc813b6d7462",
+        "patched_sha256": "992f1c9235ec11986d2576463235e04d4403871c564b03e4b28385f023b3d3ff"
+      },
+      {
+        "path": "src/metal/command.rs",
+        "upstream_sha256": "14e786e3f163117e933198f2156721f08db8b098b4570185847ae048db9f582e",
+        "patched_sha256": "a3b2f01a1d0648f0cd725185bea3283119593eed411c9f349d207926e1dfb5c5"
+      },
+      {
+        "path": "src/metal/mod.rs",
+        "upstream_sha256": "831dfc96ed113d5cf24db1440f223ff927f0453dcf38eacba3d6aba8ddea9b24",
+        "patched_sha256": "beedaa8e501a4aea4d294499ab953c5ca64d09b46c02da6f2da1debac8200e0c"
+      },
+      {
+        "path": "src/metal/pipeline.rs",
+        "upstream_sha256": "afea1c93e6f82aa8b9197744824be6c4273319446288f3f248653cea679f60ca",
+        "patched_sha256": "da744471d67220c4e5a6e5b7fe60baffa8c16e08365e800242a0f82912f4e8b8"
+      },
+      {
+        "path": "src/vulkan/init.rs",
+        "upstream_sha256": "6c1183ee5d4071943907d4efadd155b0925847af55c949ab60b3b93eb770dc64",
+        "patched_sha256": "5ea504c7da6bab9c21fe6569c1ee90df3a0f7a69701ced4d928de9c052335e66"
+      }
+    ]
+  }
+}

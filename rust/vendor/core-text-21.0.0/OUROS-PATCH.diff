@@ -1,0 +1,49 @@
+--- a/src/font_collection.rs
++++ b/src/font_collection.rs
+@@ -40,15 +40,14 @@
+ 
+ impl CTFontCollection {
+     pub fn get_descriptors(&self) -> Option<CFArray<CTFontDescriptor>> {
+-        // surprise! this function follows the Get rule, despite being named *Create*.
+-        // So we have to addRef it to avoid CTFontCollection from double freeing it later.
++        // The Create result owns one reference independently of the collection.
+         unsafe {
+             let font_descriptors = CTFontCollectionCreateMatchingFontDescriptors(self.0);
+             if font_descriptors.is_null() {
+                 // This returns null if there are no matching font descriptors.
+                 None
+             } else {
+-                Some(CFArray::wrap_under_get_rule(font_descriptors))
++                Some(CFArray::wrap_under_create_rule(font_descriptors))
+             }
+         }
+     }
+--- a/src/run.rs
++++ b/src/run.rs
+@@ -45,7 +45,7 @@
+         unsafe { CTRunGetGlyphCount(self.0) }
+     }
+
+-    pub fn glyphs(&self) -> Cow<[CGGlyph]> {
++    pub fn glyphs(&self) -> Cow<'_, [CGGlyph]> {
+         unsafe {
+             // CTRunGetGlyphsPtr can return null under some not understood circumstances.
+             // If it does the Apple documentation tells us to allocate our own buffer and call
+@@ -65,7 +65,7 @@
+         }
+     }
+
+-    pub fn positions(&self) -> Cow<[CGPoint]> {
++    pub fn positions(&self) -> Cow<'_, [CGPoint]> {
+         unsafe {
+             // CTRunGetPositionsPtr can return null under some not understood circumstances.
+             // If it does the Apple documentation tells us to allocate our own buffer and call
+@@ -113,7 +113,7 @@
+         }
+     }
+
+-    pub fn string_indices(&self) -> Cow<[CFIndex]> {
++    pub fn string_indices(&self) -> Cow<'_, [CFIndex]> {
+         unsafe {
+             // CTRunGetStringIndicesPtr can return null under some not understood circumstances.
+             // If it does the Apple documentation tells us to allocate our own buffer and call

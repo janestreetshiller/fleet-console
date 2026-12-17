@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor"]
 members = [
     "fleet-proto",
     "fleet-conformance",
@@ -23,8 +24,11 @@ hmac = "0.12"
 sha2 = "0.10"
 tempfile = "3"
 sysinfo = "0.31"
-gpui = "=0.2.2"
+gpui = { path = "vendor/gpui", features = ["precompiled-shaders", "direct-presentation"] }
 fleet-proto = { path = "fleet-proto" }
 fleet-telemetry = { path = "fleet-telemetry" }
 ouros-adapter = { path = "ouros-adapter" }
 fleet-spatial = { path = "fleet-spatial" }
+
+[patch.crates-io]
+blade-graphics = { path = "vendor/blade-graphics-0.7.1" }

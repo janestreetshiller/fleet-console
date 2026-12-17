@@ -1042,12 +1042,11 @@ fn show_dashboard(cx: &mut App, module: Module) {
         app_id: Some(BUNDLE_ID.into()),
         ..Default::default()
     };
-    if let Ok(handle) = cx.open_window(options, |window, cx| {
+    match cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             DashboardView::start_topology_clock(cx);
             let focus = cx.focus_handle();
-            window.focus(&focus);
-            cx.observe_window_activation(window, |view: &mut DashboardView, window, cx| {
+            window.focus(&focus);            cx.observe_window_activation(window, |view: &mut DashboardView, window, cx| {
                 view.activity.active = window.is_window_active();
                 // The dashboard is visible whenever its window exists; the
                 // sampler cadence follows visibility, not focus.
@@ -1099,7 +1098,12 @@ fn show_dashboard(cx: &mut App, module: Module) {
             }
         })
     }) {
-        cx.global_mut::<Shell>().dashboard = Some(handle);
+        Ok(handle) => {
+            cx.global_mut::<Shell>().dashboard = Some(handle);
+        }
+        Err(error) => {
+            eprintln!("FleetConsole: dashboard window failed to open: {error:#}");
+        }
     }
     request_launch_services(cx);
 }
