@@ -3,11 +3,7 @@ resolver = "2"
 exclude = ["vendor"]
 members = [
     "fleet-proto",
-    "fleet-conformance",
     "fleet-agent",
-    "fleet-telemetry",
-    "ouros-adapter",
-    "fleet-spatial",
     "fleet-console",
     "fleet-helper",
 ]
@@ -26,9 +22,6 @@ tempfile = "3"
 sysinfo = "0.31"
 gpui = { path = "vendor/gpui", features = ["precompiled-shaders", "direct-presentation"] }
 fleet-proto = { path = "fleet-proto" }
-fleet-telemetry = { path = "fleet-telemetry" }
-ouros-adapter = { path = "ouros-adapter" }
-fleet-spatial = { path = "fleet-spatial" }
 
 [patch.crates-io]
 blade-graphics = { path = "vendor/blade-graphics-0.7.1" }

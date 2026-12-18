@@ -5,8 +5,8 @@ mod osc;
 mod workload;
 
 use anyhow::{anyhow, ensure, Context, Result};
-use fleet_telemetry::activity;
-pub use ouros_adapter::resources::{
+use crate::telemetry::activity;
+pub use crate::adapter::resources::{
     self as adapter, FleetActions, Grant, Issue, Receipt, Request, Resource,
 };
 use sha2::{Digest, Sha256};

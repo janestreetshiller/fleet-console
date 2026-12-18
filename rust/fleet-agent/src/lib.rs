@@ -1,4 +1,5 @@
 
+pub mod adapter;
 pub mod engine;
 pub mod guard;
 pub mod http;
@@ -6,6 +7,7 @@ pub mod knowledge;
 pub mod meter;
 pub mod resources;
 pub mod server;
+pub mod telemetry;
 pub mod tools;
 
 use serde_json::Value;

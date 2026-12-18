@@ -1508,24 +1508,15 @@ dependencies = [
  "anyhow",
  "flate2",
  "fleet-proto",
- "fleet-telemetry",
  "glow",
  "hmac",
  "khronos-egl",
  "libc",
- "ouros-adapter",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sysinfo",
  "tempfile",
-]
-
-[[package]]
-name = "fleet-conformance"
-version = "0.1.0"
-dependencies = [
- "fleet-proto",
- "serde_json",
 ]
 
 [[package]]
@@ -1560,25 +1551,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "fleet-spatial"
-version = "0.1.0"
-dependencies = [
- "fleet-telemetry",
- "ouros-adapter",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "fleet-telemetry"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sysinfo",
 ]
 
 [[package]]
@@ -3450,15 +3422,6 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
-]
-
-[[package]]
-name = "ouros-adapter"
-version = "0.1.0"
-dependencies = [
- "fleet-telemetry",
- "serde",
- "serde_json",
 ]
 
 [[package]]
