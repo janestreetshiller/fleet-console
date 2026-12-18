@@ -93,7 +93,7 @@ BarWidget {
         "systemctl --user cat fleet-console.service >/dev/null 2>&1 && exit 0; " +
         "[ -e \"${XDG_STATE_HOME:-$HOME/.local/state}/fleetconsole/setup-declined\" ] && exit 0; " +
         "[ -f \"$1/install.sh\" ] || exit 0; " +
-        "pgrep -f -- 'install.sh --ask' >/dev/null && exit 0; " +
+        "pgrep -f -- '[i]nstall[.]sh --ask' >/dev/null && exit 0; " +
         "exec omarchy-launch-floating-terminal-with-presentation \"$(printf 'bash %q --ask' \"$1/install.sh\")\"",
         "fleetconsole-setup", dir])
     }
