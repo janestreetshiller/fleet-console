@@ -31,11 +31,11 @@ pub fn contention() -> String {
 
 pub fn processes() -> Vec<Process> {
     let mut system = System::new();
-    let kind = ProcessRefreshKind::new().with_cpu().with_memory();
+    let kind = ProcessRefreshKind::nothing().with_cpu().with_memory();
     // sysinfo on macOS discovers PIDs before it can record their first CPU counters.
     #[cfg(target_os = "macos")]
-    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
-    system.refresh_processes_specifics(ProcessesToUpdate::All, kind);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.with_memory());
     let mut rows: Vec<_> = system

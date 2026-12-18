@@ -171,6 +171,10 @@ mod tests {
     fn row(pid: u32, name: &str, cpu: f32, mem: u64) -> ProcRow {
         ProcRow {
             pid,
+            parent: None,
+            started: 0,
+            #[cfg(target_os = "linux")]
+            scope: None,
             uid: Some(1000),
             age: Some(60),
             name: name.into(),

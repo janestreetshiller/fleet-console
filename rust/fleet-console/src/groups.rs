@@ -166,6 +166,10 @@ mod tests {
         let rows = [
             crate::sampler::ProcRow {
                 pid: 1,
+                parent: None,
+                started: 0,
+                #[cfg(target_os = "linux")]
+                scope: None,
                 uid: None,
                 age: None,
                 name: "claude".into(),
@@ -174,6 +178,10 @@ mod tests {
             },
             crate::sampler::ProcRow {
                 pid: 2,
+                parent: None,
+                started: 0,
+                #[cfg(target_os = "linux")]
+                scope: None,
                 uid: None,
                 age: None,
                 name: "init".into(),

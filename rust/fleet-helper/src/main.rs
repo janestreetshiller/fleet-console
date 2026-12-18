@@ -25,7 +25,8 @@ fn collect() -> serde_json::Value {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
-        sysinfo::ProcessRefreshKind::new().with_memory().with_cpu().with_user(sysinfo::UpdateKind::Never),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_memory().with_cpu().with_user(sysinfo::UpdateKind::Never),
     );
     system.refresh_memory();
     system.refresh_cpu_usage();

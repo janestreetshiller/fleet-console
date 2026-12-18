@@ -27,6 +27,7 @@ mod devices;
 mod devices_panel;
 mod groups;
 mod network;
+mod meter;
 mod peers;
 #[cfg(target_os = "macos")]
 mod mac_launch;
@@ -79,6 +80,7 @@ pub const BUNDLE_ID: &str = "com.fleetconsole.app";
 pub const STATUS_ITEM_AUTOSAVE_NAME: &str = "com.fleetconsole.item.fleet";
 pub const METER_TEXT: &str = "CPU —   RAM —   DISK —";
 const METER_TITLE: &str = "FleetConsole — Local meters";
+#[cfg(not(target_os = "linux"))]
 pub const POPOVER_SIZE: (f32, f32) = (480.0, 260.0);
 #[cfg(target_os = "linux")]
 pub const POPOVER_SIZE: (f32, f32) = (580.0, 470.0);
@@ -401,7 +403,7 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
                 if demand != PROCESS_DEMAND.load(std::sync::atomic::Ordering::Relaxed) {
                     continue;
                 }
-                if cx.update(|cx| apply_processes(demand, rows, cx)).is_err() {
+                if cx.update(|cx| apply_processes(rows, cx)).is_err() {
                     return;
                 }
             }
@@ -530,7 +532,7 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
 fn apply_sample(sample: Sample, cx: &mut App) {
     let meters = sample.meters;
     let shell = cx.global_mut::<Shell>();
-    let changed = shell.meters != meters || shell.sample.is_none();
+    let _changed = shell.meters != meters || shell.sample.is_none();
     shell.meters = meters;
     shell.sample = Some(sample.clone());
     refresh_self_device(cx);
@@ -541,7 +543,6 @@ fn apply_sample(sample: Sample, cx: &mut App) {
         let _ = handle.update(cx, |view, _, view_cx| {
             #[cfg(target_os = "linux")]
             {
-                demand |= view.needs_processes();
                 view.tick(view_cx);
             }
             #[cfg(not(target_os = "linux"))]
@@ -551,7 +552,6 @@ fn apply_sample(sample: Sample, cx: &mut App) {
             }
         });
     }
-    cx.global::<Shell>().process_demand.store(demand, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Keeps the `self` device row live from the local sampler without SSH.
@@ -693,7 +693,6 @@ fn spawn_process_sampler(
     mut stamp: Result<ConfigStamp, io::ErrorKind>,
     mut interval: Duration,
     tx: UnboundedSender<ShellEvent>,
-    demand: Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut system = sysinfo::System::new();
@@ -722,18 +721,18 @@ fn spawn_process_sampler(
                 std::thread::sleep(CONFIG_CHECK_INTERVAL);
                 continue;
             }
-            if !primed || last_sample.elapsed() >= interval {
-                if !primed {
+            if previous == NO_PROCESSES || last_sample.elapsed() >= interval {
+                if previous == NO_PROCESSES {
                     // Newly discovered macOS processes have no CPU baseline until refreshed.
                     #[cfg(target_os = "macos")]
                     if system.processes().is_empty() {
                         system.refresh_processes_specifics(
                             sysinfo::ProcessesToUpdate::All,
-                            sysinfo::ProcessRefreshKind::new(),
+                            true,
+                            sysinfo::ProcessRefreshKind::nothing(),
                         );
                     }
-                    system.refresh_processes(sysinfo::ProcessesToUpdate::All);
-                    primed = true;
+                    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
                     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
                     if demand != PROCESS_DEMAND.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
@@ -1564,6 +1563,10 @@ fn main() {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    let return_to_tray = std::rc::Rc::new(std::cell::Cell::new(false));
+    #[cfg(target_os = "linux")]
+    let last_closed = return_to_tray.clone();
     Application::new().run(move |cx: &mut App| {
         #[cfg(target_os = "linux")]
         cx.on_window_closed(move |cx| {
@@ -1694,7 +1697,6 @@ fn main() {
             }
         };
 
-        let process_demand = Arc::new(std::sync::atomic::AtomicBool::new(dashboard_at_launch.is_some()));
         cx.set_global(Shell {
             meters: Meters::default(),
             sample: None,

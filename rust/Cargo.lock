@@ -1515,7 +1515,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sysinfo",
+ "sysinfo 0.38.4",
  "tempfile",
 ]
 
@@ -1527,7 +1527,6 @@ dependencies = [
  "cocoa 0.26.0",
  "fleet-agent",
  "fleet-proto",
- "fleet-telemetry",
  "futures",
  "gpui",
  "ksni",
@@ -1536,6 +1535,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo 0.38.4",
+ "tempfile",
+ "uuid",
+ "zbus",
 ]
 
 [[package]]
@@ -1543,10 +1545,7 @@ name = "fleet-helper"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "sysinfo",
- "tempfile",
- "uuid",
- "zbus",
+ "sysinfo 0.38.4",
 ]
 
 [[package]]

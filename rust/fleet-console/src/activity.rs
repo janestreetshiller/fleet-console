@@ -2,7 +2,7 @@ use crate::{
     dashboard::{DashboardView, Module},
     quickview::fmt_bytes,
 };
-use fleet_agent::resources::{Agent, Issue, Receipt, Resource};
+use fleet_agent::resources::{Agent, FleetActions, Issue, Receipt, Resource};
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, KeyDownEvent, Window, WindowAppearance};
 use std::{
     sync::{
@@ -35,6 +35,13 @@ impl Drop for Activity {
     }
 }
 impl Activity {
+    fn select(&mut self, index: usize) {
+        if self.selected != index && self.pending.is_none() {
+            self.selected = index;
+            self.sampled = None;
+        }
+    }
+
     fn cpu(&self) -> Option<&Issue> {
         self.observations[CPU]
             .as_ref()?
@@ -80,6 +87,7 @@ impl DashboardView {
         }
         a.sampling = true;
         let previous = a.sampled;
+        let selected = a.selected;
         let work = cx.background_spawn(async move {
             let agent = Agent::local().map_err(|e| e.to_string());
             Resource::ALL.map(|kind| {
@@ -102,7 +110,7 @@ impl DashboardView {
             })
         });
         cx.spawn(async move |this, cx| {
-            let row = work.await;
+            let rows = work.await;
             let _ = this.update(cx, |view, cx| {
                 let a = &mut view.activity;
                 a.sampling = false;

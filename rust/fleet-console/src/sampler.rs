@@ -80,6 +80,8 @@ pub struct ProcRow {
     pub uid: Option<u32>,
     pub age: Option<u64>,
     pub name: String,
+    #[cfg(target_os = "linux")]
+    pub scope: Option<uuid::Uuid>,
     pub cpu_pct: f32,
     pub mem_bytes: u64,
 }
@@ -107,11 +109,19 @@ pub fn collect_processes(system: &mut sysinfo::System, demand: u8) -> Vec<ProcRo
             uid: process.user_id().map(|user| **user),
             age: (process.start_time() != 0).then(|| process.run_time()),
             name: process.name().to_string_lossy().into_owned(),
+            #[cfg(target_os = "linux")]
+            scope: None,
             cpu_pct: process.cpu_usage(),
             mem_bytes: process.memory(),
         })
         .collect();
     rows.sort_unstable_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct).then_with(|| a.pid.cmp(&b.pid)));
+    #[cfg(target_os = "linux")]
+    for row in &mut rows {
+        row.scope = std::fs::read_to_string(format!("/proc/{}/cgroup", row.pid))
+            .ok()
+            .and_then(|text| crate::panel::scope_uuid(&text));
+    }
     if demand == crate::TOP_PROCESSES {
         rows.truncate(5);
     }
@@ -143,6 +153,8 @@ pub struct Sampler {
     networks: sysinfo::Networks,
     cpu_primed: bool,
     network_sample: Option<std::time::Instant>,
+    #[cfg(target_os = "linux")]
+    io: crate::panel::DiskIo,
     cpu_help: String,
 }
 
@@ -164,6 +176,8 @@ impl Sampler {
             networks: sysinfo::Networks::new_with_refreshed_list(),
             cpu_primed: false,
             network_sample: None,
+            #[cfg(target_os = "linux")]
+            io: Default::default(),
             cpu_help,
         }
     }
@@ -203,7 +217,11 @@ impl Sampler {
             })
             .collect();
         let now = std::time::Instant::now();
-        let (net_down_bps, net_up_bps) = self.network_sample.replace(now)
+        let previous = self.network_sample.replace(now);
+        let elapsed = previous
+            .map(|then| now.duration_since(then).as_secs_f64())
+            .filter(|seconds| *seconds > 0.0);
+        let (net_down_bps, net_up_bps) = previous
             .map_or((None, None), |then| network_rates(&self.networks, now - then));
         Sample {
             meters: Meters {
