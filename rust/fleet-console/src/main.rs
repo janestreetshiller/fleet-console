@@ -9,9 +9,11 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures::StreamExt;
 use gpui::{
-    actions, div, prelude::*, px, size, App, Application, Bounds, Context, Global, Menu, MenuItem,
-    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    actions, div, prelude::*, px, size, App, Application, Bounds, Global, Menu, MenuItem,
+    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
 };
+#[cfg(not(target_os = "linux"))]
+use gpui::{Context, Window};
 #[cfg(target_os = "macos")]
 use gpui::{point, WindowKind};
 
@@ -25,6 +27,10 @@ mod mac_launch;
 #[cfg(any(target_os = "macos", test))]
 mod notifications;
 mod quickview;
+#[cfg(target_os = "linux")]
+mod panel;
+#[cfg(target_os = "linux")]
+use panel::PopoverView;
 mod sampler;
 mod snapshot;
 #[cfg(target_os = "macos")]
@@ -60,7 +66,10 @@ pub const BUNDLE_ID: &str = "com.fleetconsole.app";
 pub const STATUS_ITEM_AUTOSAVE_NAME: &str = "com.fleetconsole.item.fleet";
 pub const METER_TEXT: &str = "CPU —   RAM —   DISK —";
 pub const TOOLTIP_DISCONNECTED: &str = "FleetConsole — controller not running";
+#[cfg(not(target_os = "linux"))]
 pub const POPOVER_SIZE: (f32, f32) = (480.0, 260.0);
+#[cfg(target_os = "linux")]
+pub const POPOVER_SIZE: (f32, f32) = (580.0, 470.0);
 const CONFIG_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone)]
@@ -86,11 +95,13 @@ pub enum ShellEvent {
     ShowCliSetup,
 }
 
+#[cfg(not(target_os = "linux"))]
 pub struct PopoverView {
     sample: Option<Sample>,
     status: String,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Render for PopoverView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -163,6 +174,7 @@ pub struct Shell {
     popover: Option<WindowHandle<PopoverView>>,
     dashboard: Option<WindowHandle<DashboardView>>,
     processes: Vec<sampler::ProcRow>,
+    process_demand: Arc<std::sync::atomic::AtomicBool>,
     launch_rows: Vec<LaunchRow>,
     config_path: Arc<ConfigPath>,
     config: ConfigRead,
@@ -267,7 +279,9 @@ fn toggle_popover(cx: &mut App) {
 
 fn open_popover(cx: &mut App) {
     popover_opened();
+    #[cfg(not(target_os = "linux"))]
     let sample = cx.global::<Shell>().sample.clone();
+    #[cfg(not(target_os = "linux"))]
     let status = cx.global::<Shell>().status_line();
     let (w, h) = POPOVER_SIZE;
     #[cfg(target_os = "macos")]
@@ -318,7 +332,11 @@ fn open_popover(cx: &mut App) {
         app_id: Some(BUNDLE_ID.into()),
         ..Default::default()
     };
-    if let Ok(handle) = cx.open_window(options, |_, cx| cx.new(|_| PopoverView { sample, status: status.clone() })) {
+    #[cfg(target_os = "linux")]
+    let opened = cx.open_window(options, |window, cx| cx.new(|cx| PopoverView::new(window, cx)));
+    #[cfg(not(target_os = "linux"))]
+    let opened = cx.open_window(options, |_, cx| cx.new(|_| PopoverView { sample, status }));
+    if let Ok(handle) = opened {
         cx.global_mut::<Shell>().popover = Some(handle);
     }
 }
@@ -416,22 +434,28 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
 }
 
 fn apply_sample(sample: Sample, cx: &mut App) {
-    eprintln!("FleetConsole: meters {}", sample.meters.text());
     let meters = sample.meters;
     let shell = cx.global_mut::<Shell>();
     shell.meters = meters;
     shell.sample = Some(sample);
     push_shell_state(cx);
     push_dashboard(cx);
+    let mut demand = cx.global::<Shell>().dashboard.is_some_and(|h| h.read(cx).is_ok());
     if let Some(handle) = cx.global::<Shell>().popover {
-        let sample = cx.global::<Shell>().sample.clone();
         let _ = handle.update(cx, |view, _, view_cx| {
-            if view.sample.as_ref().map(|s| s.meters) != Some(meters) {
-                view.sample = sample;
+            #[cfg(target_os = "linux")]
+            {
+                demand |= view.needs_processes();
+                view.tick(view_cx);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                view.sample = view_cx.global::<Shell>().sample.clone();
                 view_cx.notify();
             }
         });
     }
+    cx.global::<Shell>().process_demand.store(demand, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn apply_connection(connected: bool, cx: &mut App) {
@@ -534,10 +558,10 @@ fn spawn_process_sampler(
     mut stamp: Result<ConfigStamp, io::ErrorKind>,
     mut interval: Duration,
     tx: UnboundedSender<ShellEvent>,
+    demand: Arc<std::sync::atomic::AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut system = sysinfo::System::new();
-        system.refresh_processes(sysinfo::ProcessesToUpdate::All);
         let mut last_sample = Instant::now();
         let mut last_check = last_sample;
         while !tx.is_closed() {
@@ -554,11 +578,13 @@ fn spawn_process_sampler(
                 }
             }
             if last_sample.elapsed() >= interval {
-                let rows = sampler::collect_processes(&mut system);
-                last_sample = Instant::now();
-                if tx.unbounded_send(ShellEvent::Processes(rows)).is_err() {
-                    return;
+                if demand.load(std::sync::atomic::Ordering::Relaxed) {
+                    let rows = sampler::collect_processes(&mut system);
+                    if tx.unbounded_send(ShellEvent::Processes(rows)).is_err() {
+                        return;
+                    }
                 }
+                last_sample = Instant::now();
             }
             std::thread::sleep(
                 CONFIG_CHECK_INTERVAL
@@ -721,8 +747,10 @@ fn push_shell_state(cx: &mut App) {
             (true, Some(view)) => view.awaiting_reply_count,
             _ => 0,
         };
+        let live = panel::TrayReadings::from_sample(cx.global::<Shell>().sample.as_ref());
         let _ = tray.update(|tray: &mut linux_tray::FleetTray| {
             tray.meters = meters;
+            tray.live = live;
             tray.alert = alert;
             tray.fleet_tooltip = fleet_tooltip;
             tray.awaiting = awaiting;
@@ -731,13 +759,13 @@ fn push_shell_state(cx: &mut App) {
 }
 
 fn push_popover_status(cx: &mut App) {
-    let status = cx.global::<Shell>().status_line();
     if let Some(handle) = cx.global::<Shell>().popover {
-        let _ = handle.update(cx, |view, _, view_cx| {
-            if view.status != status {
-                view.status = status;
-                view_cx.notify();
+        let _ = handle.update(cx, |_view, _, view_cx| {
+            #[cfg(not(target_os = "linux"))]
+            {
+                _view.status = view_cx.global::<Shell>().status_line();
             }
+            view_cx.notify();
         });
     }
 }
@@ -860,7 +888,15 @@ fn main() {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    let return_to_tray = std::rc::Rc::new(std::cell::Cell::new(false));
+    #[cfg(target_os = "linux")]
+    let last_closed = return_to_tray.clone();
     Application::new().run(move |cx: &mut App| {
+        #[cfg(target_os = "linux")]
+        cx.on_window_closed(move |cx| {
+            last_closed.set(cx.windows().is_empty() && cx.global::<Shell>()._tray.is_some());
+        }).detach();
         #[cfg(target_os = "macos")]
         let dashboard_at_launch = {
             launch.apply_activation_policy();
@@ -967,6 +1003,7 @@ fn main() {
             }
         };
 
+        let process_demand = Arc::new(std::sync::atomic::AtomicBool::new(dashboard_at_launch.is_some()));
         cx.set_global(Shell {
             meters: Meters::default(),
             sample: None,
@@ -976,6 +1013,7 @@ fn main() {
             popover: None,
             dashboard: None,
             processes: Vec::new(),
+            process_demand: process_demand.clone(),
             launch_rows: Vec::new(),
             config_path: Arc::clone(&config_path),
             config,
@@ -999,7 +1037,7 @@ fn main() {
 
         controller::spawn(tx.clone());
 
-        spawn_process_sampler(config_path, stamp, interval, tx.clone());
+        spawn_process_sampler(config_path, stamp, interval, tx.clone(), process_demand);
 
         std::thread::spawn(move || {
             let mut sampler = sampler::Sampler::new();
@@ -1019,6 +1057,19 @@ fn main() {
             open_launched_dashboard(cx, module);
         }
     });
+    // GPUI 0.2.2 stops its Linux dispatcher on the last surface drop. Re-enter
+    // tray-only mode in the same PID, without replaying the launch request.
+    // Explicit Quit stops the dispatcher directly, not through on_window_closed.
+    #[cfg(target_os = "linux")]
+    if return_to_tray.get() {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new("/proc/self/exe")
+            .arg0("FleetConsole")
+            .env_remove("FLEETCONSOLE_DASHBOARD")
+            .exec();
+        eprintln!("FleetConsole: cannot return to tray: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1434,6 +1485,7 @@ mod linux_tray {
     pub struct FleetTray {
         tx: UnboundedSender<ShellEvent>,
         pub meters: Meters,
+        pub live: super::panel::TrayReadings,
         pub alert: String,
         pub fleet_tooltip: Option<String>,
         pub awaiting: i64,
@@ -1460,19 +1512,6 @@ mod linux_tray {
         .into()
     }
 
-    fn orange_pixmap() -> Vec<Icon> {
-        let (w, h) = (22i32, 22i32);
-        let mut data = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..(w * h) {
-            data.extend_from_slice(&[0xFF, 0xF1, 0x7B, 0x33]);
-        }
-        vec![Icon {
-            width: w,
-            height: h,
-            data,
-        }]
-    }
-
     impl Tray for FleetTray {
         fn id(&self) -> String {
             BUNDLE_ID.into()
@@ -1481,22 +1520,15 @@ mod linux_tray {
             "FleetConsole".into()
         }
         fn icon_pixmap(&self) -> Vec<Icon> {
-            orange_pixmap()
+            vec![self.live.icon(self.meters)]
         }
         fn tool_tip(&self) -> ToolTip {
-            match &self.fleet_tooltip {
-                Some(tooltip) => ToolTip {
-                    title: "FleetConsole".into(),
-                    description: tooltip.clone(),
-                    icon_name: String::new(),
-                    icon_pixmap: Vec::new(),
-                },
-                None => ToolTip {
-                    title: TOOLTIP_DISCONNECTED.into(),
-                    description: self.meters.text(),
-                    icon_name: String::new(),
-                    icon_pixmap: Vec::new(),
-                },
+            ToolTip {
+                title: if self.fleet_tooltip.is_some() { "FleetConsole" } else { TOOLTIP_DISCONNECTED }.into(),
+                description: format!("{}\n{}{}", self.meters.text(), self.live.summary(),
+                    self.fleet_tooltip.as_ref().map(|t| format!("\n{t}")).unwrap_or_default()),
+                icon_name: String::new(),
+                icon_pixmap: Vec::new(),
             }
         }
         fn activate(&mut self, _x: i32, _y: i32) {
@@ -1537,7 +1569,7 @@ mod linux_tray {
                     ShellEvent::ShowModule(Module::Overview),
                 ),
                 MenuItem::Separator,
-                header_item("Monitor This Mac"),
+                header_item("Monitor this computer"),
                 entry(
                     "Overview".into(),
                     ShellEvent::ShowModule(Module::Overview),
@@ -1591,6 +1623,7 @@ mod linux_tray {
         FleetTray {
             tx,
             meters: Meters::default(),
+            live: Default::default(),
             alert: String::new(),
             fleet_tooltip: None,
             awaiting: 0,

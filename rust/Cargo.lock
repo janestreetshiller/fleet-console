@@ -1703,6 +1703,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
+ "uuid",
+ "zbus",
 ]
 
 [[package]]

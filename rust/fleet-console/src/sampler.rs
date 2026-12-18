@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -75,6 +75,10 @@ pub struct DiskRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcRow {
     pub pid: u32,
+    #[cfg(target_os = "linux")]
+    pub started: u64,
+    #[cfg(target_os = "linux")]
+    pub scope: Option<uuid::Uuid>,
     pub name: String,
     pub cpu_pct: f32,
     pub mem_bytes: u64,
@@ -87,6 +91,10 @@ pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
         .values()
         .map(|process| ProcRow {
             pid: process.pid().as_u32(),
+            #[cfg(target_os = "linux")]
+            started: process.start_time(),
+            #[cfg(target_os = "linux")]
+            scope: None,
             name: process.name().to_string_lossy().into_owned(),
             cpu_pct: process.cpu_usage(),
             mem_bytes: process.memory(),
@@ -98,6 +106,11 @@ pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     rows.truncate(25);
+    #[cfg(target_os = "linux")]
+    for row in &mut rows {
+        row.scope = std::fs::read_to_string(format!("/proc/{}/cgroup", row.pid))
+            .ok().and_then(|text| crate::panel::scope_uuid(&text));
+    }
     rows
 }
 
@@ -115,6 +128,8 @@ pub struct Sample {
     pub disks: Vec<DiskRow>,
     pub net_down_bps: Option<f64>,
     pub net_up_bps: Option<f64>,
+    #[cfg(target_os = "linux")]
+    pub linux: crate::panel::LinuxStats,
     pub cpu_help: String,
 }
 
@@ -123,7 +138,9 @@ pub struct Sampler {
     disks: sysinfo::Disks,
     networks: sysinfo::Networks,
     cpu_primed: bool,
-    network_primed: bool,
+    last: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    io: crate::panel::DiskIo,
     cpu_help: String,
 }
 
@@ -144,7 +161,9 @@ impl Sampler {
             disks: sysinfo::Disks::new_with_refreshed_list(),
             networks: sysinfo::Networks::new_with_refreshed_list(),
             cpu_primed: false,
-            network_primed: false,
+            last: None,
+            #[cfg(target_os = "linux")]
+            io: Default::default(),
             cpu_help,
         }
     }
@@ -183,12 +202,11 @@ impl Sampler {
                 available: disk.available_space(),
             })
             .collect();
-        let (net_down_bps, net_up_bps) = if self.network_primed {
-            network_rates(&self.networks)
-        } else {
-            (None, None)
-        };
-        self.network_primed = true;
+        let now = Instant::now();
+        let elapsed = self.last.replace(now).map(|last| now.duration_since(last).as_secs_f64())
+            .filter(|seconds| *seconds > 0.0);
+        let (net_down_bps, net_up_bps) = elapsed
+            .map(|seconds| network_rates(&self.networks, seconds)).unwrap_or_default();
         Sample {
             meters: Meters {
                 cpu: cpu_share.and_then(|share| percent_of(share)),
@@ -206,6 +224,8 @@ impl Sampler {
             disks,
             net_down_bps,
             net_up_bps,
+            #[cfg(target_os = "linux")]
+            linux: self.io.sample(elapsed),
             cpu_help: self.cpu_help.clone(),
         }
     }
@@ -231,7 +251,7 @@ fn disk_reading(disks: &sysinfo::Disks) -> (Option<f64>, u64, u64) {
     )
 }
 
-fn network_rates(networks: &sysinfo::Networks) -> (Option<f64>, Option<f64>) {
+fn network_rates(networks: &sysinfo::Networks, seconds: f64) -> (Option<f64>, Option<f64>) {
     let mut down: u64 = 0;
     let mut up: u64 = 0;
     let mut any = false;
@@ -246,7 +266,6 @@ fn network_rates(networks: &sysinfo::Networks) -> (Option<f64>, Option<f64>) {
     if !any {
         return (None, None);
     }
-    let seconds = SAMPLE_INTERVAL.as_secs_f64();
     (
         Some(down as f64 / seconds),
         Some(up as f64 / seconds),
@@ -254,7 +273,8 @@ fn network_rates(networks: &sysinfo::Networks) -> (Option<f64>, Option<f64>) {
 }
 
 fn is_physical_interface(name: &str) -> bool {
-    const VIRTUAL_PREFIXES: [&str; 16] = [
+    const VIRTUAL_PREFIXES: [&str; 17] = [
+        "tailscale",
         "lo", "utun", "awdl", "llw", "bridge", "anpi", "gif", "stf", "docker", "veth", "virbr",
         "br-", "tun", "tap", "wg", "ppp",
     ];

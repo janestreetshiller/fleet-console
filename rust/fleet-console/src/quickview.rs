@@ -419,6 +419,8 @@ fn instrument(
 pub fn quick_view(sample: Option<&Sample>) -> impl IntoElement {
     let cpu_share = valid_share(sample.and_then(|s| s.cpu_share));
     let cpu_tone = cpu_share.map(utilization_tone).unwrap_or(Tone::Unknown);
+    #[cfg(target_os = "linux")]
+    let gpu = valid_share(sample.and_then(|s| s.linux.gpu));
     let mem_share = valid_share(sample.and_then(|s| s.mem_share));
     let mem_tone = match (sample, mem_share) {
         (Some(s), Some(share)) => memory_tone(share, s.mem_pressure),
@@ -452,6 +454,14 @@ pub fn quick_view(sample: Option<&Sample>) -> impl IntoElement {
             cpu_help,
             gauge(cpu_share, cpu_tone, fmt_percent(cpu_share)),
         ))
+        .children({
+            #[cfg(target_os = "linux")]
+            let graphics = Some(instrument("GPU", sample.map(|s| s.linux.graphics()),
+                gauge(gpu, gpu.map(utilization_tone).unwrap_or(Tone::Unknown), fmt_percent(gpu))));
+            #[cfg(not(target_os = "linux"))]
+            let graphics = None::<gpui::AnyElement>;
+            graphics
+        })
         .child(instrument(
             "Memory",
             mem_help,

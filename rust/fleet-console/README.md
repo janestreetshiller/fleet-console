@@ -26,7 +26,19 @@ What exists in this scaffold:
 - A normal packaged macOS launch registers the bundled `fleetd` agent if
   needed. An enabled agent is left running; if approval is pending, the
   app logs the System Settings location and does not register again.
-- Shell: three meter columns (CPU / RAM / DISK) with live local
+- Linux: click the tray meters to open Stats, Cluster, UUID Map and Lock
+  (keys 1–4). The five bars show CPU, GPU, root storage use, download
+  and upload. Hover for exact rates. Stats also shows disk I/O and
+  available GPU readings. Cluster refreshes devices through fleetd.
+  The UUID Map can label local processes and reported remote services
+  and link tags across devices. Tags are local metadata, not process
+  control. Untagging removes the associated links.
+  The map starts locked. Use fingerprint verification or the desktop
+  owner prompt (system PIN if offered). A missing verifier or policy
+  leaves the map locked. The app does not import a separate tray PIN.
+  Press L to lock immediately. Loss of focus, returning to Stats or
+  Cluster, closing the panel, or one minute elapsed also locks the map.
+- macOS: three meter columns (CPU / RAM / DISK) with live local
   readings; a click toggles the 480pt popover, which shows the fleet
   status line, the Quick View instrument strip (CPU and Memory retro
   gauges, Disk cell grid, Network rate bars), a Dashboard button, and
