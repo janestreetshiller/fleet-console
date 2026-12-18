@@ -35,6 +35,7 @@ xcuserdata/
 
 # Rust
 /rust/target/
+/rust/dist/
 
 # macOS
 .DS_Store

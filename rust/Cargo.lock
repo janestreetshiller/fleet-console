@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-console"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "block",
  "cocoa 0.26.0",

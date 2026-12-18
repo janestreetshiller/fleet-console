@@ -18,6 +18,28 @@ FleetConsole places CPU and memory dials one click from the Mac's menu bar, with
 
 Swift 6 toolchain with the macOS SDK. The application uses SwiftTerm; the controller and CLI have no external package dependencies.
 
+For Linux/Omarchy, the GPUI tray app and bar plugin build with Rust 2024 and the platform GPUI libraries (Wayland, X11/XCB, xkbcommon, fontconfig, FreeType, Vulkan).
+
+## Install on Linux / Omarchy
+
+On an Omarchy desktop, paste this into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/janestreetshiller/fleet-console/main/install.sh -o /tmp/fleetconsole-install.sh
+bash /tmp/fleetconsole-install.sh
+```
+
+It downloads the checksummed release archive, installs `FleetConsole` under
+`~/.local`, enables the `fleet-console.service` user service, installs the
+bundled `fleetconsole.bar` plugin, validates it, and keeps an existing bar
+placement (otherwise placing it on the left). It needs no root password.
+Requirements: Omarchy/Hyprland with the Quickshell shell, Python 3, systemd-user,
+and `curl`/`tar`. Remove it with `bash ~/.local/share/fleet-console/uninstall.sh`;
+configuration and state under `~/.local/state/fleetconsole` are kept.
+
+macOS downloads remain the signed and notarized DMG on the
+[latest macOS release](https://github.com/janestreetshiller/fleet-console/releases/latest).
+
 ## Build and check
 
 ```sh
@@ -106,27 +128,24 @@ installation, and distribution. `fleetctl` is bundled at
 `FleetConsole.app/Contents/Resources/bin/fleetctl`; use that full path until it is
 on your PATH. `fleetctl doctor` checks controller connectivity and local state.
 
-### Retro GPUI companion
+### GPUI app for Linux / Omarchy
 
-The experimental Rust companion is separate from the Swift app and its
-controller. On macOS or Linux, build an optimized local binary and open its
-phosphor dashboard with:
+The Rust GPUI app is the menu-bar/tray application for Linux/Omarchy. It
+publishes a StatusNotifierItem with live CPU/RAM/DISK meters, Quick View, the
+tray panel, and the multi-module dashboard, and writes the atomically updated
+status file read by the bundled `fleetconsole.bar` widget. Build and run it
+natively:
 
 ```sh
-cargo build --manifest-path rust/Cargo.toml --locked --release -p fleet-gpui
-./rust/target/release/fleet-gpui --theme phosphor
+cargo build --manifest-path rust/Cargo.toml --locked --release -p fleet-console
+./rust/target/release/FleetConsole --dashboard
+Scripts/package-linux-omarchy.sh
 ```
 
-These are local, architecture-specific builds, not signed or notarized
-downloads. The GPUI binary is separate from `FleetConsole.app`; do not replace
-the native app or its controller with it. Use `--identity` for build identity
-and `--verify --read-only --socket /path/to/nonexistent.sock` to sample local
-telemetry without contacting a controller.
-
-Phosphor applies in dark system appearance; light appearance uses the paper
-palette. The companion reads local telemetry and connects to `fleetd` when
-available. Linux has no local controller or tray item in this implementation;
-see [cross-platform clients](docs/CROSS-PLATFORM.md) for the SSH bridge and
+The release installer at the repository root (`install.sh`) handles the app,
+service and bar widget together. These are local, architecture-specific
+builds; the Swift macOS app and its notarized DMG remain the macOS download.
+See [cross-platform clients](docs/CROSS-PLATFORM.md) for the SSH bridge and
 its security requirements. Native Windows and mobile builds are not supported.
 The companion has no PTY-backed terminal or platform accessibility tree and
 is not a replacement for the native app.

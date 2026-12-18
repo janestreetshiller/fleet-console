@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.4.0 — Omarchy / Linux companion
+
+- The GPUI FleetConsole app is the Linux/Omarchy tray application: live
+  CPU/RAM/DISK meters, Quick View, the tray panel, and the dashboard with
+  Overview, Processes, Devices, Storage, Services, Events, Launch Services and
+  Local activity.
+- The bundled `fleetconsole.bar` plugin mirrors the tray meters and fleet
+  counts, opens the dashboard on left click, and ships i18n strings. It reads
+  the atomically written `bar-status.json` (0600) and runs no probes of its
+  own.
+- `install.sh` is a one-command Linux/Omarchy installer: it verifies the
+  release checksum, installs the app under `~/.local`, enables the user
+  service, installs and validates the plugin, and keeps an existing bar
+  placement (otherwise placing it on the left). `uninstall.sh` reverses it
+  while preserving configuration and state.
+- The signed macOS Swift app remains the macOS download; this release does not
+  change the notarized macOS bundle.
+
 ## 1.3.0 — 2026-11-23
 
 - Terminal shells stay alive. Shell sessions run in a persistent tmux

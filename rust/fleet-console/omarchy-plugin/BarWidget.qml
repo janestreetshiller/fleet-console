@@ -11,7 +11,7 @@ import qs.Ui
 // This widget only reads that file; it runs no probes of its own.
 BarWidget {
   id: root
-  moduleName: "algorithm.fleet"
+  moduleName: "fleetconsole.bar"
 
   readonly property string home: Quickshell.env("HOME") || ""
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state") + "/fleetconsole"

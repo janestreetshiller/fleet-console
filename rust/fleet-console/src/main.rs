@@ -1269,9 +1269,10 @@ fn push_popover_status(cx: &mut App) {
     }
 }
 
-const DASHBOARD_ROUTES: [(&str, Module); 8] = [
+const DASHBOARD_ROUTES: [(&str, Module); 9] = [
     ("activity", Module::Activity),
     ("overview", Module::Overview),
+    ("meters", Module::Meters),
     ("processes", Module::Processes),
     ("devices", Module::Devices),
     ("storage", Module::Storage),
@@ -1526,7 +1527,7 @@ fn main() {
     }
     if args.iter().any(|a| a == "--help") {
         println!(
-            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              activity, overview, processes, devices, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
+            "FleetConsole — menubar (macOS) / tray (Linux) shell\n\nUsage: FleetConsole [--popover] [--dashboard[=module]] [--identity] [--version]\n  --popover   open the popover at launch (verification aid)\n  --dashboard open the Dashboard at launch, optionally on a module:\n              activity, overview, meters, processes, devices, storage, services, events, launch\n  FLEETCONSOLE_DASHBOARD=1 also opens the Dashboard at launch\n"
         );
         #[cfg(target_os = "macos")]
         println!("  --review    open the Dashboard in review mode (no Dock icon)\n");

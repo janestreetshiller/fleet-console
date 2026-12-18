@@ -1,11 +1,19 @@
-# FleetConsole — production GPUI app (scaffold)
+# FleetConsole — production GPUI app (Linux/Omarchy)
 
-The production rebuild of FleetConsole 1.3.0 in GPUI (Rust), per the parity
+The production rebuild of FleetConsole in GPUI (Rust), per the parity
 list in the repo `WORKLOG.md`. It replaces the two experimental front ends that never shipped — the
 `fleet-gpui` desktop client and the `fleet-tui` terminal client — both removed
 with their shared `fleet-ui-core` view models when the ecosystem standardised
-on one GPUI app per product (owner decision, 2026-11-24). This crate is that
-app for FleetConsole; the Swift 1.3.0 build stays the download until parity.
+on one GPUI app per product (owner decision, 2026-11-24). This crate is the
+Linux/Omarchy tray app; the signed Swift 1.3.1 app remains the macOS download.
+
+Install on Omarchy from the repository root with `install.sh` (one command; it
+also installs and places the `fleetconsole.bar` plugin). To build locally:
+
+```sh
+cargo build --manifest-path rust/Cargo.toml --locked --release -p fleet-console
+Scripts/package-linux-omarchy.sh
+```
 
 What exists in this scaffold:
 
@@ -104,9 +112,13 @@ What exists in this scaffold:
   Click runs `FleetConsole --dashboard=…`; a second launch hands the
   request to the resident instance over SIGUSR1 (pid file plus handoff
   file under `$XDG_RUNTIME_DIR/fleetconsole/`), so exactly one instance
-  holds the tray. Install with `omarchy plugin validate` +
-  `omarchy bar put algorithm.fleet --section right`; the widget ships
-  i18n strings and follows the shell language.
+  holds the tray. The root `install.sh` validates the plugin, installs it
+  as `fleetconsole.bar`, and places it on the bar; the widget ships i18n
+  strings and follows the shell language. Manual install:
+  `omarchy plugin validate omarchy-plugin` from this directory, copy it to
+  `~/.config/omarchy/plugins/fleetconsole.bar`, run
+  `omarchy-shell shell rescanPlugins`, then
+  `omarchy bar put fleetconsole.bar --section left`.
 - Configuration: **Edit Configuration** opens the installed `config.json`
   in an editor; **Reveal Logs** opens the installed log folder. On macOS
   these are under `~/Library/Application Support/FleetConsole` and

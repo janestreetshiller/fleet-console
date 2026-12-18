@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "id": "algorithm.fleet",
+  "id": "fleetconsole.bar",
   "name": "FleetConsole",
-  "version": "1.0.0",
-  "author": "algorithm",
+  "version": "2.0.0",
+  "author": "Ouros",
+  "homepage": "https://github.com/janestreetshiller/fleet-console",
   "license": "MIT",
   "description": "FleetConsole meters in the bar: live CPU, RAM and disk readings from the GPUI FleetConsole tray app, with the device fleet count. Click opens the dashboard.",
   "kinds": ["bar-widget"],
@@ -14,6 +15,6 @@
     "category": "System",
     "aliases": ["fleet", "meters", "fleetconsole"],
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "left"
   }
 }
