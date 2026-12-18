@@ -1,6 +1,6 @@
 //! Only configured, explicitly queryable peers. Never invoke a command from config.
 use crate::config::ConfigPath;
-pub(crate) use fleet_telemetry::meters::Device;
+pub(crate) use fleet_agent::telemetry::meters::Device;
 use serde::Deserialize;
 use std::{
     io::Read,

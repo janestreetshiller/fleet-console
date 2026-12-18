@@ -14,7 +14,6 @@ gpui.workspace = true
 futures = "0.3"
 sysinfo.workspace = true
 fleet-proto.workspace = true
-fleet-telemetry.workspace = true
 fleet-agent = { path = "../fleet-agent" }
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +27,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 ksni = { version = "0.3", features = ["blocking"] }
-libc = "0.2"
 tempfile.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
