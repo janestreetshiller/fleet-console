@@ -31,14 +31,13 @@ pub fn contention() -> String {
 
 pub fn processes() -> Vec<Process> {
     let mut system = System::new();
-    let kind = ProcessRefreshKind::new().with_cpu().with_memory();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, kind);
+    let kind = ProcessRefreshKind::nothing().without_tasks().with_cpu();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
-    system.refresh_processes_specifics(ProcessesToUpdate::All, kind);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.with_memory());
     let mut rows: Vec<_> = system
         .processes()
         .values()
-        .filter(|p| !matches!(p.thread_kind(), Some(sysinfo::ThreadKind::Userland)))
         .map(|p| Process {
             pid: p.pid().as_u32(),
             started: p.start_time(),

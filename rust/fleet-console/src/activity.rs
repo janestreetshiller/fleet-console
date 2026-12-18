@@ -2,7 +2,7 @@ use crate::{
     dashboard::{DashboardView, Module},
     quickview::fmt_bytes,
 };
-use fleet_agent::resources::{Agent, FleetActions, Issue, Receipt, Resource};
+use fleet_agent::resources::{Agent, Issue, Receipt, Resource};
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, KeyDownEvent, Window, WindowAppearance};
 use std::{
     sync::{
@@ -18,7 +18,7 @@ const COUNT: usize = Resource::ALL.len();
 #[derive(Default)]
 pub struct Activity {
     selected: usize,
-    observations: Option<[Observation; COUNT]>,
+    observation: Option<Observation>,
     results: [Option<Result<Receipt, String>>; COUNT],
     pending: Option<Arc<AtomicBool>>,
     sampling: bool,
@@ -33,6 +33,14 @@ impl Drop for Activity {
     }
 }
 impl Activity {
+    fn select(&mut self, index: usize) {
+        if self.selected != index && self.pending.is_none() {
+            self.selected = index;
+            self.observation = None;
+            self.sampled = None;
+        }
+    }
+
     fn cancel(&self) {
         if let Some(flag) = &self.pending {
             flag.store(true, Ordering::Release);
@@ -54,28 +62,29 @@ impl DashboardView {
         }
         a.sampling = true;
         let previous = a.sampled;
-        let work = cx.background_spawn(async {
-            let agent = Agent::local().map_err(|e| e.to_string());
-            Resource::ALL.map(|kind| {
-                agent
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|agent| agent.inspect(kind))
-            })
+        let selected = a.selected;
+        let resource = Resource::ALL[selected];
+        let processes = Arc::clone(&self.processes);
+        let work = cx.background_spawn(async move {
+            let agent = Agent::local().map_err(|e| e.to_string())?;
+            let top = processes.first().map(|p| (p.name.as_str(), p.pid, p.cpu_pct));
+            agent.inspect_dashboard(resource, top).map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
-            let rows = work.await;
+            let row = work.await;
             let _ = this.update(cx, |view, cx| {
                 let a = &mut view.activity;
                 a.sampling = false;
-                if a.sampled == previous
+                if a.selected == selected && a.sampled == previous
                     && a.pending.is_none()
                     && a.active
                     && view.module == Module::Activity
                 {
-                    a.observations = Some(rows);
+                    a.observation = Some(row);
                     a.sampled = Some(Instant::now());
                     cx.notify();
+                } else {
+                    view.refresh_activity(cx);
                 }
             });
         })
@@ -89,9 +98,9 @@ impl DashboardView {
         }
         let selected = a.selected;
         let Some(mut request) = a
-            .observations
+            .observation
             .as_ref()
-            .and_then(|rows| rows[selected].as_ref().ok())
+            .and_then(|row| row.as_ref().ok())
             .and_then(|issue| issue.preview.clone())
         else {
             return;
@@ -111,7 +120,7 @@ impl DashboardView {
             let _ = this.update(cx, |view, cx| {
                 let a = &mut view.activity;
                 a.pending = None;
-                a.observations = None;
+                a.observation = None;
                 a.sampled = None;
                 a.results[selected] = Some(result);
                 view.refresh_activity(cx);
@@ -135,8 +144,8 @@ impl DashboardView {
         match event.keystroke.key.as_str() {
             "escape" => a.cancel(),
             _ if a.pending.is_some() => return,
-            "left" | "up" => a.selected = (a.selected + COUNT - 1) % COUNT,
-            "right" | "down" | "tab" => a.selected = (a.selected + 1) % COUNT,
+            "left" | "up" => a.select((a.selected + COUNT - 1) % COUNT),
+            "right" | "down" | "tab" => a.select((a.selected + 1) % COUNT),
             "enter" | "space" => self.apply_selected(cx),
             _ => return,
         }
@@ -187,7 +196,7 @@ impl DashboardView {
                     .child(label)
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if v.activity.pending.is_none() {
-                            v.activity.selected = i;
+                            v.activity.select(i);
                             cx.notify();
                         }
                     })),
@@ -209,7 +218,7 @@ impl DashboardView {
             .border_t_1()
             .border_color(rgb(line))
             .pt(px(16.));
-        match a.observations.as_ref().map(|rows| &rows[a.selected]) {
+        match a.observation.as_ref() {
             None => panel = panel.child("Reading local activity…"),
             Some(Err(e)) => panel = panel.child(format!("Cannot verify this target: {e}")),
             Some(Ok(issue)) => {

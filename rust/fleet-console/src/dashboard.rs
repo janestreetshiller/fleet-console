@@ -14,6 +14,7 @@ use crate::snapshot::{fmt_relative, FleetTopology, FleetView, Snapshot, Topology
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Module {
+    Meters,
     Activity,
     Overview,
     Processes,
@@ -24,8 +25,9 @@ pub enum Module {
 }
 
 impl Module {
-    pub fn all() -> [Module; 7] {
+    pub fn all() -> [Module; 8] {
         [
+            Module::Meters,
             Module::Activity,
             Module::Overview,
             Module::Processes,
@@ -38,6 +40,7 @@ impl Module {
 
     pub fn nav_label(self) -> &'static str {
         match self {
+            Module::Meters => "Meters",
             Module::Activity => "Local activity",
             Module::Overview => "Overview",
             Module::Processes => "Processes",
@@ -50,6 +53,7 @@ impl Module {
 
     pub fn title(self) -> &'static str {
         match self {
+            Module::Meters => "Meters",
             Module::Activity => "Local activity",
             Module::Overview => "Agent awareness",
             Module::Processes => "Processes",
@@ -141,6 +145,7 @@ pub fn fetch_launch_services() -> Vec<LaunchRow> {
 pub struct DashboardView {
     pub focus: gpui::FocusHandle,
     pub activity: crate::activity::Activity,
+    pub meter: crate::meter::Menu,
     pub module: Module,
     pub connected: bool,
     pub view: Option<FleetView>,
@@ -301,7 +306,7 @@ fn map_edges(map: Rc<TopologyMap>, camera: MapCamera, selected: Option<usize>) -
     ).absolute().top_0().left_0().size_full()
 }
 
-fn now_seconds() -> f64 {
+pub(crate) fn now_seconds() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |age| age.as_secs_f64())
 }
 
@@ -344,7 +349,11 @@ impl DashboardView {
             loop {
                 executor.timer(Duration::from_secs(1)).await;
                 if this.update(cx, |view, cx| {
+                    if !view.activity.active {
+                        return;
+                    }
                     view.refresh_activity(cx);
+                    view.refresh_peers(cx);
                     if view.module == Module::Overview
                         && view.topology.as_ref().and_then(|cache| cache.map.projection.valid_until)
                             .is_some_and(|until| now_seconds() > until)
@@ -657,8 +666,7 @@ impl DashboardView {
             [("overview-services", "Services", Module::Services), ("overview-processes", "Processes", Module::Processes),
                 ("overview-events", "Events", Module::Events)].into_iter().map(|(id, label, module)| {
                 map_button(id, label).on_click(cx.listener(move |view, _, _, cx| {
-                    view.module = module;
-                    view.scroll.set_offset(Point::default());
+                    view.navigate(module);
                     cx.notify();
                 }))
             }),
@@ -688,14 +696,6 @@ impl DashboardView {
                     }).h(px(24.0 * count.min(6) as f32)).w_full(),
                 );
             }
-        }
-        if let Some(sample) = &self.sample {
-            body = body.child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3)).child(format!(
-                "This machine — CPU {} · RAM {} · DISK {}",
-                crate::sampler::value_text(sample.meters.cpu),
-                crate::sampler::value_text(sample.meters.ram),
-                crate::sampler::value_text(sample.meters.disk),
-            )));
         }
         body
     }
@@ -960,8 +960,10 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::dashboard_demand(self.activity.active, self.module);
         self.refresh_activity(cx);
-        let light = self.module == Module::Activity
+        self.refresh_peers(cx);
+        let light = matches!(self.module, Module::Activity | Module::Meters)
             && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
         let (frame, ink, selection) = if light {
             (0xEDEBE6, 0x20201F, 0xDCD7CE)
@@ -977,6 +979,10 @@ impl Render for DashboardView {
             .p(px(12.0));
         for module in Module::all() {
             let selected = module == self.module;
+            if module == Module::Meters {
+                sidebar = sidebar.child(self.meter_button(light, cx));
+                continue;
+            }
             sidebar = sidebar.child(
                 div()
                     .id(gpui::SharedString::from(format!(
@@ -992,12 +998,13 @@ impl Render for DashboardView {
                     .cursor_pointer()
                     .child(module.nav_label())
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.module = module;
+                        view.navigate(module);
                         cx.notify();
                     })),
             );
         }
         let content = match self.module {
+            Module::Meters => self.meter_panel(light, cx).into_any_element(),
             Module::Activity => self.activity_panel(window, cx).into_any_element(),
             Module::Overview => {
                 self.refresh_topology();
@@ -1011,6 +1018,7 @@ impl Render for DashboardView {
         };
         div()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::meter_keys))
             .on_key_down(cx.listener(Self::activity_keys))
             .on_key_down(cx.listener(Self::process_keys))
             .flex()
@@ -1027,12 +1035,13 @@ impl Render for DashboardView {
                     .gap(px(12.0))
                     .min_w_0()
                     .p(px(CONTENT_PADDING))
-                    .child(div().text_size(px(17.)).child(self.module.title()))
+                    .children((self.module != Module::Meters).then(|| div().text_size(px(17.)).child(self.module.title())))
                     .children(crate::config_warning(cx))
                     .child(
                         div()
                             .id("dashboard-scroll")
                             .flex_1()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(content),

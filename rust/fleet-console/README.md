@@ -26,12 +26,14 @@ What exists in this scaffold:
 - A normal packaged macOS launch registers the bundled `fleetd` agent if
   needed. An enabled agent is left running; if approval is pending, the
   app logs the System Settings location and does not register again.
-- Shell: three meter columns (CPU / RAM / DISK) with live local
-  readings; a click toggles the 480pt popover, which shows the fleet
-  status line, the Quick View instrument strip (CPU and Memory retro
-  gauges, Disk cell grid, Network rate bars), a Dashboard button, and
-  Quit; a Quit item also sits in the tray menu (Linux) / right-click
-  menu (macOS), and on Cmd-Q / Ctrl-Q.
+- Click the three bars to open **Meters**. In the app, press Ctrl+8 on
+  Linux or Cmd+8 on Mac. Pick a computer. Pick a task and press Enter to
+  see what started it and what it started. Press Esc to go back. Right-click
+  the bars for Quick View or Quit.
+- The bars show how busy the CPU is, how much memory is in use, and how full
+  the disk is. A linked computer needs `~/.local/bin/fleet-meters`, a trusted
+  SSH connection, and `remoteQuery: true` in its device record. Fleet reads
+  it only while Meters is open. It does not send commands to any task.
 - Dashboard (`src/dashboard.rs`): a window with the six Swift modules
   in order — Overview (Agent awareness), Processes, Storage, Services
   (Operations), Events, Launch Services (Plists) — opened with ⌘0 or

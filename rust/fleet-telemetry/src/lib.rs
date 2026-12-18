@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 pub mod activity;
+pub mod meters;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThermalLevel {
@@ -163,13 +164,14 @@ pub struct SysinfoTelemetryProvider {
 
 impl SysinfoTelemetryProvider {
     pub fn new() -> Self {
-        let mut sys = sysinfo::System::new_all();
-        sys.refresh_all();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu_all();
+        sys.refresh_memory();
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let networks = sysinfo::Networks::new_with_refreshed_list();
 
         let logical_cores = sys.cpus().len().max(1);
-        let physical_cores = sys.physical_core_count().unwrap_or(logical_cores);
+        let physical_cores = sysinfo::System::physical_core_count().unwrap_or(logical_cores);
 
         let clusters = vec![CpuCluster {
             name: "Default Cores".to_string(),
@@ -213,9 +215,16 @@ impl TelemetryProvider for SysinfoTelemetryProvider {
     }
 
     fn refresh(&mut self) -> Result<(), TelemetryError> {
-        self.sys.refresh_all();
-        self.disks.refresh();
-        self.networks.refresh();
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        self.sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing().without_tasks()
+                .with_memory().with_cpu().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+        );
+        self.disks.refresh(true);
+        self.networks.refresh(true);
         self.last_sample_instant = Some(std::time::Instant::now());
         Ok(())
     }

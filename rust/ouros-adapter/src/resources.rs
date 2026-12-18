@@ -93,9 +93,11 @@ pub const NAMES: [&str; 3] = ["fleet_inspect", "fleet_resolve", "fleet_result"];
 
 pub fn tools() -> Value {
     let resource = json!({"type":"string", "enum":Resource::ALL});
-    let id = json!({"type":"string", "pattern":"^[a-zA-Z0-9_-]{1,80}$"});
+    let id = json!({"type":"string","minLength":1,"maxLength":80,
+        "description":"Use only ASCII letters, digits, underscores and hyphens."});
     json!([{
         "name": NAMES[0], "description":"Inspect CPU (including an opted-in agent run), GPU, capture storage or agent-cache (verified output copy). A null preview means observation only. No changes.",
+        "annotations":{"readOnlyHint":true},
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"resource":resource},"required":["resource"]}
     }, {
         "name": NAMES[1], "description":"Apply one approved Fleet preview. Keep its requestId for retries. Only verified status confirms a change.",
@@ -105,6 +107,7 @@ pub fn tools() -> Value {
             "required":["resource","target","expectedRevision","requestId","grant","confirm"]}
     }, {
         "name": NAMES[2], "description":"Read a saved Fleet action receipt by requestId; never runs the action.",
+        "annotations":{"readOnlyHint":true},
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"requestId":id},"required":["requestId"]}
     }])
 }

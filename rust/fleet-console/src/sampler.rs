@@ -75,6 +75,8 @@ pub struct DiskRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcRow {
     pub pid: u32,
+    pub parent: Option<u32>,
+    pub started: u64,
     pub uid: Option<u32>,
     pub age: u64,
     pub name: String,
@@ -82,17 +84,26 @@ pub struct ProcRow {
     pub mem_bytes: u64,
 }
 
-pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
+// CPU time in a process's stat already includes its threads. Never walk every
+// task directory or fetch command lines, environments and paths just to prime it.
+pub fn process_counters() -> sysinfo::ProcessRefreshKind {
+    sysinfo::ProcessRefreshKind::nothing().without_tasks().with_cpu()
+}
+
+pub fn collect_processes(system: &mut sysinfo::System, demand: u8) -> Vec<ProcRow> {
+    let counters = process_counters().with_memory();
     system.refresh_processes_specifics(
         sysinfo::ProcessesToUpdate::All,
-        sysinfo::ProcessRefreshKind::new().with_memory().with_cpu().with_user(sysinfo::UpdateKind::Always),
+        true,
+        if demand == crate::ALL_PROCESSES { counters.with_user(sysinfo::UpdateKind::Always) } else { counters },
     );
     let mut rows: Vec<ProcRow> = system
         .processes()
         .values()
-        .filter(|p| !matches!(p.thread_kind(), Some(sysinfo::ThreadKind::Userland)))
         .map(|process| ProcRow {
             pid: process.pid().as_u32(),
+            parent: process.parent().map(|pid| pid.as_u32()),
+            started: process.start_time(),
             uid: process.user_id().map(|user| **user),
             age: process.run_time(),
             name: process.name().to_string_lossy().into_owned(),
@@ -100,11 +111,10 @@ pub fn collect_processes(system: &mut sysinfo::System) -> Vec<ProcRow> {
             mem_bytes: process.memory(),
         })
         .collect();
-    rows.sort_by(|a, b| {
-        b.cpu_pct
-            .partial_cmp(&a.cpu_pct)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    rows.sort_unstable_by(|a, b| b.cpu_pct.total_cmp(&a.cpu_pct).then_with(|| a.pid.cmp(&b.pid)));
+    if demand == crate::TOP_PROCESSES {
+        rows.truncate(5);
+    }
     rows
 }
 
@@ -159,8 +169,8 @@ impl Sampler {
     pub fn sample(&mut self) -> Sample {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
-        self.disks.refresh();
-        self.networks.refresh();
+        self.disks.refresh(true);
+        self.networks.refresh(true);
         let cpu_share = if self.cpu_primed {
             let usage = self.system.global_cpu_usage();
             if usage.is_finite() {
@@ -303,7 +313,7 @@ fn core_summary(system: &sysinfo::System) -> String {
 #[cfg(not(target_os = "macos"))]
 fn core_summary(system: &sysinfo::System) -> String {
     let logical = system.cpus().len();
-    let physical = system.physical_core_count().unwrap_or(logical);
+    let physical = sysinfo::System::physical_core_count().unwrap_or(logical);
     format!("{physical} cores")
 }
 
