@@ -79,6 +79,26 @@ BarWidget {
     onTriggered: statusFile.reload()
   }
 
+  // Added from the marketplace without the app: open the setup prompt once,
+  // from one monitor's widget. Installed, already prompting, or declined
+  // before means nothing happens.
+  Timer {
+    interval: 3000
+    running: true
+    onTriggered: {
+      var widgets = root.bar ? root.bar.moduleWidgets(root.moduleName) : []
+      if (widgets.length > 0 && widgets[0] !== root) return
+      var dir = decodeURIComponent(String(Qt.resolvedUrl(".")).replace(/^file:\/\//, "")).replace(/\/$/, "")
+      Quickshell.execDetached(["bash", "-c",
+        "systemctl --user cat fleet-console.service >/dev/null 2>&1 && exit 0; " +
+        "[ -e \"${XDG_STATE_HOME:-$HOME/.local/state}/fleetconsole/setup-declined\" ] && exit 0; " +
+        "[ -f \"$1/install.sh\" ] || exit 0; " +
+        "pgrep -f -- 'install.sh --ask' >/dev/null && exit 0; " +
+        "exec omarchy-launch-floating-terminal-with-presentation \"$(printf 'bash %q --ask' \"$1/install.sh\")\"",
+        "fleetconsole-setup", dir])
+    }
+  }
+
   function parse(content) {
     try {
       var parsed = JSON.parse(String(content || ""))

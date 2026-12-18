@@ -14,6 +14,24 @@ TAG="omarchy-v$VERSION"
 prefix=${PREFIX:-$HOME/.local}
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 
+# --ask: started by the bar widget right after a marketplace install. Asks
+# once; a "no" is remembered so the widget never asks again.
+if [ "${1:-}" = "--ask" ]; then
+  shift
+  declined="${XDG_STATE_HOME:-$HOME/.local/state}/fleetconsole/setup-declined"
+  echo "FleetConsole shows live CPU, RAM and disk meters in the Omarchy bar."
+  echo "Setup downloads the verified FleetConsole $VERSION release and starts"
+  echo "its background service (undo any time with its uninstaller)."
+  echo
+  if ! gum confirm "Finish setting up FleetConsole now?"; then
+    mkdir -p -- "$(dirname -- "$declined")"
+    : >"$declined"
+    echo "Skipped. Run it later with: bash $here/install.sh"
+    exit 0
+  fi
+  rm -f -- "$declined"
+fi
+
 # Running from the source checkout: fetch the verified release first.
 if [ ! -x "$here/FleetConsole" ] || [ ! -f "$here/omarchy-plugin/manifest.json" ]; then
   if [ "${FLEETCONSOLE_BOOTSTRAP:-0}" = "1" ]; then
@@ -66,12 +84,16 @@ rm -f -- "$prefix/bin/FleetConsole" "$prefix/bin/fleet-console"
 ln -s "$app/current/FleetConsole" "$prefix/bin/FleetConsole"
 ln -s "$app/current/FleetConsole" "$prefix/bin/fleet-console"
 
-rm -rf -- "$plugin"
-install -d "$plugin/i18n"
-for file in manifest.json BarWidget.qml README.md LICENSE; do
-  install -m644 "$here/omarchy-plugin/$file" "$plugin/$file"
-done
-install -m644 "$here/omarchy-plugin/i18n/en.json" "$plugin/i18n/en.json"
+# A widget added through `omarchy plugin add` is a git clone that
+# `omarchy plugin update` owns; leave it in place.
+if [ ! -d "$plugin/.git" ]; then
+  rm -rf -- "$plugin"
+  install -d "$plugin/i18n"
+  for file in manifest.json BarWidget.qml README.md LICENSE; do
+    install -m644 "$here/omarchy-plugin/$file" "$plugin/$file"
+  done
+  install -m644 "$here/omarchy-plugin/i18n/en.json" "$plugin/i18n/en.json"
+fi
 
 omarchy plugin validate "$plugin"
 omarchy-shell shell rescanPlugins >/dev/null
