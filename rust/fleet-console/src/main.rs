@@ -25,6 +25,7 @@ mod devices;
 mod devices_panel;
 mod groups;
 mod network;
+mod peers;
 #[cfg(target_os = "macos")]
 mod mac_launch;
 #[cfg(any(target_os = "macos", test))]
@@ -53,6 +54,7 @@ actions!(
         OpenDashboard,
         ShowOverview,
         ShowActivity,
+        ShowMeters,
         ShowProcesses,
         ShowDevices,
         ShowStorage,
@@ -70,10 +72,27 @@ actions!(
 pub const BUNDLE_ID: &str = "com.fleetconsole.app";
 pub const STATUS_ITEM_AUTOSAVE_NAME: &str = "com.fleetconsole.item.fleet";
 pub const METER_TEXT: &str = "CPU —   RAM —   DISK —";
-pub const TOOLTIP_DISCONNECTED: &str = "FleetConsole — controller not running";
+const METER_TITLE: &str = "FleetConsole — Local meters";
 pub const POPOVER_SIZE: (f32, f32) = (480.0, 260.0);
 const CONFIG_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 static DASHBOARD_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const NO_PROCESSES: u8 = 0;
+const TOP_PROCESSES: u8 = 1;
+const ALL_PROCESSES: u8 = 2;
+const METER_PROCESSES: u8 = 3;
+static PROCESS_DEMAND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(NO_PROCESSES);
+
+fn dashboard_demand(active: bool, module: Module) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let demand = match (active, module) {
+        (true, Module::Processes) => ALL_PROCESSES,
+        (true, Module::Meters) => METER_PROCESSES,
+        (true, Module::Activity) => TOP_PROCESSES,
+        _ => NO_PROCESSES,
+    };
+    PROCESS_DEMAND.store(demand, Relaxed);
+    DASHBOARD_ACTIVE.store(active, Relaxed);
+}
 
 #[derive(Debug, Clone)]
 pub enum ShellEvent {
@@ -82,7 +101,7 @@ pub enum ShellEvent {
     Sample(Sample),
     Connection(bool),
     Snapshot(snapshot::Snapshot),
-    Processes(Vec<sampler::ProcRow>),
+    Processes(u8, Vec<sampler::ProcRow>),
     LaunchServices(Vec<LaunchRow>),
     ShowModule(Module),
     Reconcile,
@@ -180,6 +199,7 @@ pub struct Shell {
     snapshot: Option<Arc<snapshot::Snapshot>>,
     popover: Option<WindowHandle<PopoverView>>,
     dashboard: Option<WindowHandle<DashboardView>>,
+    peer_read_pending: bool,
     processes: Arc<Vec<sampler::ProcRow>>,
     launch_rows: Vec<LaunchRow>,
     history: Arc<std::sync::Mutex<History>>,
@@ -203,14 +223,7 @@ impl Shell {
     fn status_line(&self) -> String {
         match (&self.connected, &self.view) {
             (true, Some(view)) => view.status_line.clone(),
-            _ => "Controller offline".to_string(),
-        }
-    }
-
-    fn alert_text(&self) -> String {
-        match (&self.connected, &self.view) {
-            (true, Some(view)) => view.alert.clone(),
-            _ => FleetView::offline_alert().to_string(),
+            _ => sysinfo::System::host_name().unwrap_or_else(|| "This computer".into()),
         }
     }
 }
@@ -368,8 +381,11 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
                     return;
                 }
             }
-            ShellEvent::Processes(rows) => {
-                if cx.update(|cx| apply_processes(rows, cx)).is_err() {
+            ShellEvent::Processes(demand, rows) => {
+                if demand != PROCESS_DEMAND.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
+                if cx.update(|cx| apply_processes(demand, rows, cx)).is_err() {
                     return;
                 }
             }
@@ -496,9 +512,9 @@ async fn forward_events(mut rx: UnboundedReceiver<ShellEvent>, cx: &mut gpui::As
 }
 
 fn apply_sample(sample: Sample, cx: &mut App) {
-    eprintln!("FleetConsole: meters {}", sample.meters.text());
     let meters = sample.meters;
     let shell = cx.global_mut::<Shell>();
+    let changed = shell.meters != meters || shell.sample.is_none();
     shell.meters = meters;
     shell.sample = Some(sample.clone());
     refresh_self_device(cx);
@@ -658,7 +674,7 @@ fn spawn_process_sampler(
 ) {
     std::thread::spawn(move || {
         let mut system = sysinfo::System::new();
-        let mut primed = false;
+        let mut previous = NO_PROCESSES;
         let mut last_sample = Instant::now();
         let mut last_check = last_sample;
         while !tx.is_closed() {
@@ -674,8 +690,12 @@ fn spawn_process_sampler(
                     }
                 }
             }
-            if !DASHBOARD_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
-                primed = false;
+            let demand = PROCESS_DEMAND.load(std::sync::atomic::Ordering::Relaxed);
+            if demand == NO_PROCESSES {
+                if previous != NO_PROCESSES {
+                    system = sysinfo::System::new();
+                    previous = NO_PROCESSES;
+                }
                 std::thread::sleep(CONFIG_CHECK_INTERVAL);
                 continue;
             }
@@ -692,10 +712,14 @@ fn spawn_process_sampler(
                     system.refresh_processes(sysinfo::ProcessesToUpdate::All);
                     primed = true;
                     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+                    if demand != PROCESS_DEMAND.load(std::sync::atomic::Ordering::Relaxed) {
+                        continue;
+                    }
                 }
-                let rows = sampler::collect_processes(&mut system);
+                let rows = sampler::collect_processes(&mut system, demand);
+                previous = demand;
                 last_sample = Instant::now();
-                if tx.unbounded_send(ShellEvent::Processes(rows)).is_err() {
+                if tx.unbounded_send(ShellEvent::Processes(demand, rows)).is_err() {
                     return;
                 }
             }
@@ -1054,7 +1078,7 @@ fn show_dashboard(cx: &mut App, module: Module) {
                 view.refresh_activity(cx);
                 cx.notify();
             }).detach();
-            cx.on_release(|_, _| DASHBOARD_ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed)).detach();
+            cx.on_release(|view, _| dashboard_demand(false, view.module)).detach();
             let active = window.is_window_active();
             DASHBOARD_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
             let mut activity = activity::Activity::default();
@@ -1062,6 +1086,7 @@ fn show_dashboard(cx: &mut App, module: Module) {
             DashboardView {
                 focus,
                 activity,
+                meter: meter::Menu::default(),
                 process_filter: String::new(),
                 memory_first: false,
                 module,
@@ -1188,7 +1213,7 @@ fn push_shell_state(cx: &mut App) {
     if let Some(tray) = &cx.global::<Shell>()._tray {
         let alert = match (&connected, &view) {
             (true, Some(view)) => view.alert.clone(),
-            _ => FleetView::offline_alert().to_string(),
+            _ => String::new(),
         };
         let fleet_tooltip = match (&connected, &view) {
             (true, Some(view)) => Some(view.tooltip.clone()),
@@ -1407,6 +1432,7 @@ fn set_app_menus(cx: &mut App, sections: MenuSections) {
     let mut view_items = vec![
         MenuItem::action("Open Dashboard", OpenDashboard),
         MenuItem::separator(),
+        MenuItem::action("Meters", ShowMeters),
         MenuItem::action("Overview", ShowOverview),
         MenuItem::action("Local activity", ShowActivity),
     ];
@@ -1576,6 +1602,9 @@ fn main() {
         cx.on_action(|_: &ShowOverview, cx: &mut App| {
             open_dashboard(cx, Module::Overview)
         });
+        cx.on_action(|_: &ShowMeters, cx: &mut App| {
+            open_dashboard(cx, Module::Meters)
+        });
         cx.on_action(|_: &ShowActivity, cx: &mut App| {
             open_dashboard(cx, Module::Activity)
         });
@@ -1643,6 +1672,7 @@ fn main() {
             snapshot: None,
             popover: None,
             dashboard: None,
+            peer_read_pending: false,
             processes: Arc::default(),
             launch_rows: Vec::new(),
             history: Arc::default(),
@@ -1702,7 +1732,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac_status {
     use super::{
-        MenuSections, Meters, ShellEvent, METER_TEXT, STATUS_ITEM_AUTOSAVE_NAME, TOOLTIP_DISCONNECTED,
+        MenuSections, Meters, ShellEvent, METER_TEXT, METER_TITLE, STATUS_ITEM_AUTOSAVE_NAME,
     };
     use cocoa::base::{id, nil};
     use cocoa::foundation::{NSPoint, NSRect, NSString};
@@ -1739,7 +1769,7 @@ mod mac_status {
             if event_type == EVENT_RIGHT_MOUSE_UP {
                 show_context_menu(_sender);
             } else {
-                send(ShellEvent::TogglePopover);
+                send(ShellEvent::ShowModule(super::Module::Meters));
             }
         }
     }
@@ -1817,6 +1847,7 @@ mod mac_status {
             let menu: id = msg_send![menu, init];
             let target: id = msg_send![target_class(), new];
             let action = sel!(fleetMenuClicked:);
+            add_menu_item(menu, target, "Meters", action, 18, "8", true);
             add_menu_item(menu, target, "Quick View", action, 1, "", true);
             add_menu_item(menu, target, "Needs Attention", action, 2, "", true);
             if sections.agents {
@@ -1964,7 +1995,7 @@ mod mac_status {
                     return Err("status item has no button".into());
                 }
                 let _: () = msg_send![button, setTitle: ns_string(METER_TEXT)];
-                let _: () = msg_send![button, setToolTip: ns_string(TOOLTIP_DISCONNECTED)];
+                let _: () = msg_send![button, setToolTip: ns_string(METER_TITLE)];
                 let _: () = msg_send![
                     button,
                     setAccessibilityLabel: ns_string("FleetConsole fleet — CPU —, RAM —, DISK —")
@@ -2015,9 +2046,9 @@ mod mac_status {
                         view.tooltip.clone(),
                     ),
                     _ => (
-                        super::FleetView::offline_alert().to_string(),
+                        String::new(),
                         super::snapshot::Tint::Bad,
-                        TOOLTIP_DISCONNECTED.to_string(),
+                        METER_TITLE.to_string(),
                     ),
                 };
                 let mut title = meters.text();
@@ -2106,7 +2137,7 @@ pub struct Anchor {
 
 #[cfg(target_os = "linux")]
 mod linux_tray {
-    use super::{MenuSections, Meters, ShellEvent, BUNDLE_ID, TOOLTIP_DISCONNECTED};
+    use super::{MenuSections, Meters, ShellEvent, BUNDLE_ID, METER_TITLE};
     use futures::channel::mpsc::UnboundedSender;
     use ksni::menu::{MenuItem, StandardItem};
     use ksni::{Icon, ToolTip, Tray};
@@ -2142,17 +2173,29 @@ mod linux_tray {
         .into()
     }
 
-    fn orange_pixmap() -> Vec<Icon> {
-        let (w, h) = (22i32, 22i32);
-        let mut data = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..(w * h) {
-            data.extend_from_slice(&[0xFF, 0xF1, 0x7B, 0x33]);
+    // StatusNotifierItem uses network-order ARGB. Leave the gaps transparent
+    // so the three columns stay legible on either light or dark panels.
+    fn meter_pixmap(meters: Meters) -> Vec<Icon> {
+        const SIZE: usize = 22;
+        let mut data = vec![0; SIZE * SIZE * 4];
+        for (i, value) in [meters.cpu, meters.ram, meters.disk].into_iter().enumerate() {
+            let height = value.map_or(0, |v| (v as usize * 18 / 100).max(1));
+            let x = 2 + i * 7;
+            for y in 2..20 {
+                let color = if y + height < 20 {
+                    [0x6a, 0x91, 0x91, 0x91]
+                } else if value.is_some_and(|v| v >= 90) {
+                    [0xff, 0xf1, 0x7b, 0x33]
+                } else {
+                    [0xff, 0xd2, 0xd2, 0xd2]
+                };
+                let offset = (y * SIZE + x) * 4;
+                for pixel in data[offset..offset + 16].chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&color);
+                }
+            }
         }
-        vec![Icon {
-            width: w,
-            height: h,
-            data,
-        }]
+        vec![Icon { width: SIZE as i32, height: SIZE as i32, data }]
     }
 
     impl Tray for FleetTray {
@@ -2163,7 +2206,7 @@ mod linux_tray {
             "FleetConsole".into()
         }
         fn icon_pixmap(&self) -> Vec<Icon> {
-            orange_pixmap()
+            meter_pixmap(self.meters)
         }
         fn tool_tip(&self) -> ToolTip {
             match &self.fleet_tooltip {
@@ -2174,7 +2217,7 @@ mod linux_tray {
                     icon_pixmap: Vec::new(),
                 },
                 None => ToolTip {
-                    title: TOOLTIP_DISCONNECTED.into(),
+                    title: METER_TITLE.into(),
                     description: self.meters.text(),
                     icon_name: String::new(),
                     icon_pixmap: Vec::new(),
@@ -2182,7 +2225,7 @@ mod linux_tray {
             }
         }
         fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = self.tx.unbounded_send(ShellEvent::TogglePopover);
+            let _ = self.tx.unbounded_send(ShellEvent::ShowModule(super::Module::Meters));
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             let meters_label = if self.alert.is_empty() {
@@ -2193,12 +2236,7 @@ mod linux_tray {
             use super::Module;
             let mut menu = Vec::with_capacity(24);
             menu.extend([
-                StandardItem {
-                    label: meters_label,
-                    enabled: false,
-                    ..Default::default()
-                }
-                .into(),
+                entry(meters_label, ShellEvent::ShowModule(Module::Meters)),
                 entry("Quick View".into(), ShellEvent::TogglePopover),
                 entry(
                     "Needs Attention".into(),
@@ -2295,6 +2333,7 @@ mod tests {
             ("--dashboard", Module::Overview),
             ("--dashboard=overview", Module::Overview),
             ("--dashboard=activity", Module::Activity),
+            ("--dashboard=meters", Module::Meters),
             ("--dashboard=processes", Module::Processes),
             ("--dashboard=storage", Module::Storage),
             ("--dashboard=services", Module::Services),

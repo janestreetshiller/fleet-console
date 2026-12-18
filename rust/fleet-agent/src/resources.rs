@@ -144,6 +144,12 @@ impl Agent {
     }
 
     fn observe(&self, resource: Resource) -> Result<Issue> {
+        self.inspect_dashboard(resource, None)
+    }
+
+    // An existing process sample can describe an unowned CPU consumer. It never
+    // supplies an action target: every workload grant is read and verified here.
+    pub fn inspect_dashboard(&self, resource: Resource, top: Option<(&str, u32, f32)>) -> Result<Issue> {
         match resource {
             Resource::Storage => return self.storage(resource),
             Resource::AgentCache => return self.output_dir()?.storage(resource),
@@ -159,9 +165,15 @@ impl Agent {
         }
         let (title, reading, cause) = match resource {
             Resource::Cpu => {
-                let rows = activity::processes();
-                let p = rows.first().context("CPU sample unavailable")?;
-                (format!("{} · PID {}", p.name, p.pid), format!("{:.1}% CPU",p.cpu),
+                let rows;
+                let (name, pid, cpu) = if let Some(top) = top {
+                    top
+                } else {
+                    rows = activity::processes();
+                    let p = rows.first().context("CPU sample unavailable")?;
+                    (p.name.as_str(), p.pid, p.cpu)
+                };
+                (format!("{name} · PID {pid}"), format!("{cpu:.1}% CPU"),
                  "Highest sampled CPU time. One full core is 100%." )
             },
             Resource::Gpu => match activity::gpu(None) {

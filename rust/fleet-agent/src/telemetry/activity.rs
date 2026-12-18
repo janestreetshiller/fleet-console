@@ -37,11 +37,10 @@ pub fn processes() -> Vec<Process> {
     system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
     system.refresh_processes_specifics(ProcessesToUpdate::All, kind);
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.max(Duration::from_millis(250)));
-    system.refresh_processes_specifics(ProcessesToUpdate::All, kind);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind.with_memory());
     let mut rows: Vec<_> = system
         .processes()
         .values()
-        .filter(|p| !matches!(p.thread_kind(), Some(sysinfo::ThreadKind::Userland)))
         .map(|p| Process {
             pid: p.pid().as_u32(),
             started: p.start_time(),

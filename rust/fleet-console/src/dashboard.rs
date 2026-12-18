@@ -15,6 +15,7 @@ use crate::snapshot::{fmt_relative, FleetTopology, FleetView, Snapshot, Topology
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Module {
+    Meters,
     Activity,
     Overview,
     Processes,
@@ -41,6 +42,7 @@ impl Module {
 
     pub fn nav_label(self) -> &'static str {
         match self {
+            Module::Meters => "Meters",
             Module::Activity => "Local activity",
             Module::Overview => "Overview",
             Module::Processes => "Processes",
@@ -54,6 +56,7 @@ impl Module {
 
     pub fn title(self) -> &'static str {
         match self {
+            Module::Meters => "Meters",
             Module::Activity => "Local activity",
             Module::Overview => "Agent awareness",
             Module::Processes => "Processes",
@@ -146,6 +149,7 @@ pub fn fetch_launch_services() -> Vec<LaunchRow> {
 pub struct DashboardView {
     pub focus: gpui::FocusHandle,
     pub activity: crate::activity::Activity,
+    pub meter: crate::meter::Menu,
     pub module: Module,
     pub connected: bool,
     pub view: Option<FleetView>,
@@ -403,7 +407,11 @@ impl DashboardView {
             loop {
                 executor.timer(Duration::from_secs(1)).await;
                 if this.update(cx, |view, cx| {
+                    if !view.activity.active {
+                        return;
+                    }
                     view.refresh_activity(cx);
+                    view.refresh_peers(cx);
                     if view.module == Module::Overview
                         && view.topology.as_ref().and_then(|cache| cache.map.projection.valid_until)
                             .is_some_and(|until| now_seconds() > until)
@@ -745,14 +753,6 @@ impl DashboardView {
                     }).h(px(24.0 * count.min(6) as f32)).w_full(),
                 );
             }
-        }
-        if let Some(sample) = &self.sample {
-            body = body.child(div().text_size(px(12.0)).text_color(rgb(0xA9B3C3)).child(format!(
-                "This machine — CPU {} · RAM {} · DISK {}",
-                crate::sampler::value_text(sample.meters.cpu),
-                crate::sampler::value_text(sample.meters.ram),
-                crate::sampler::value_text(sample.meters.disk),
-            )));
         }
         body
     }
@@ -1671,8 +1671,10 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::dashboard_demand(self.activity.active, self.module);
         self.refresh_activity(cx);
-        let light = self.module == Module::Activity
+        self.refresh_peers(cx);
+        let light = matches!(self.module, Module::Activity | Module::Meters)
             && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
         let (frame, ink, sheet) = if light {
             (0xdedce0, 0x20201f, 0xf5f4f1)
@@ -1680,6 +1682,7 @@ impl Render for DashboardView {
             (0x181c28, 0xf0eee9, 0x1b1b1b)
         };
         let content = match self.module {
+            Module::Meters => self.meter_panel(light, cx).into_any_element(),
             Module::Activity => self.activity_panel(window, cx).into_any_element(),
             Module::Overview => {
                 self.refresh_topology();
@@ -1719,12 +1722,13 @@ impl Render for DashboardView {
                     .bg(rgb(sheet))
                     .overflow_hidden()
                     .p(px(CONTENT_PADDING))
-                    .child(div().text_size(px(17.)).child(self.module.title()))
+                    .children((self.module != Module::Meters).then(|| div().text_size(px(17.)).child(self.module.title())))
                     .children(crate::config_warning(cx))
                     .child(
                         div()
                             .id("dashboard-scroll")
                             .flex_1()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(content),

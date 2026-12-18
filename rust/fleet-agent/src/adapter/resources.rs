@@ -132,7 +132,8 @@ pub const NAMES: [&str; 3] = ["fleet_inspect", "fleet_resolve", "fleet_result"];
 
 pub fn tools() -> Value {
     let resource = json!({"type":"string", "enum":Resource::ALL});
-    let id = json!({"type":"string", "pattern":"^[a-zA-Z0-9_-]{1,80}$"});
+    let id = json!({"type":"string","minLength":1,"maxLength":80,
+        "description":"Use only ASCII letters, digits, underscores and hyphens."});
     json!([{
         "name": NAMES[0], "description":"Inspect CPU, GPU, capture storage or agent-cache. For an opted-in CPU job, cpuPercent is the current cap, not usage. Request a preview with cpuPercent 1–100 (% of one core), or 0 to restore. A null preview means observation only.",
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"resource":resource,
@@ -146,6 +147,7 @@ pub fn tools() -> Value {
             "required":["resource","target","expectedRevision","requestId","grant","confirm"]}
     }, {
         "name": NAMES[2], "description":"Read a saved Fleet action receipt by requestId; never runs the action.",
+        "annotations":{"readOnlyHint":true},
         "inputSchema":{"type":"object","additionalProperties":false,"properties":{"requestId":id},"required":["requestId"]}
     }])
 }

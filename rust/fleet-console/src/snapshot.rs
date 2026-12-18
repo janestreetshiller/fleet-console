@@ -32,6 +32,7 @@ pub struct AgentSession {
     id: String,
     tool: String,
     pid: i32,
+    started_at: Option<f64>,
     project: Option<String>,
     cpu_pct: Option<f64>,
     #[serde(rename = "memMB")]
@@ -349,14 +350,36 @@ pub(crate) struct FleetTopology {
     pub(crate) limitations: &'static [&'static str],
 }
 
-impl FleetTopology {
-    pub(crate) fn from_snapshot(snapshot: &Snapshot, owner: Option<&str>, now: f64, connected: bool) -> Self {
-        let interval = snapshot.daemon.tick_interval_sec;
-        let tolerance = if interval.is_finite() && interval > 0.0 {
+impl Snapshot {
+    fn tolerance(&self) -> f64 {
+        let interval = self.daemon.tick_interval_sec;
+        if interval.is_finite() && interval > 0.0 {
             (interval * 3.0).max(1.0)
         } else {
             15.0
-        };
+        }
+    }
+
+    // A session PID alone can outlive its process. Do not use registry owners,
+    // command lines or project paths to guess a match.
+    pub(crate) fn agent_tools(&self, now: f64) -> impl Iterator<Item = ((u32, u64), &str)> {
+        let scan = self.daemon.last_reconcile_at.filter(|&at| {
+            self.daemon.started_at <= at && at <= self.generated_at
+                && self.generated_at <= now && now - at <= self.tolerance()
+        });
+        self.sessions.iter().filter_map(move |session| {
+            let pid = u32::try_from(session.pid).ok()?;
+            let start = session.started_at?;
+            let tool = session.tool.trim();
+            (pid > 0 && start >= 1.0 && start <= scan? && !tool.is_empty())
+                .then_some(((pid, start as u64), tool))
+        })
+    }
+}
+
+impl FleetTopology {
+    pub(crate) fn from_snapshot(snapshot: &Snapshot, owner: Option<&str>, now: f64, connected: bool) -> Self {
+        let tolerance = snapshot.tolerance();
         let generated_at = snapshot.generated_at;
         let is_stale = !connected || now - generated_at > tolerance;
         let mut topology = Self {
@@ -980,10 +1003,6 @@ impl FleetView {
             event_rows,
         }
     }
-
-    pub fn offline_alert() -> &'static str {
-        "Offline"
-    }
 }
 
 #[cfg(test)]
@@ -1009,6 +1028,17 @@ mod tests {
                     {"id":"stopped","ownerAgent":"former","state":"stopped"}],
                 "sessions":[{"id":"s","tool":"codex","pid":42,"project":"/work/web","cpuPct":3,"memMB":4}]}"#,
         )
+    }
+
+    #[test]
+    fn meter_links_require_start_time_and_a_current_session_scan() {
+        let mut snap = topology_snapshot();
+        assert_eq!(snap.agent_tools(1000.0).next(), None);
+        snap.sessions[0].started_at = Some(998.0);
+        assert_eq!(snap.agent_tools(1000.0).next(), Some(((42, 998), "codex")));
+        assert_eq!(snap.agent_tools(1015.0).next(), None);
+        snap.sessions[0].started_at = Some(1000.0);
+        assert_eq!(snap.agent_tools(1000.0).next(), None);
     }
 
     #[test]

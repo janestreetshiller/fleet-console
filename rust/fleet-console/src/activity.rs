@@ -2,7 +2,7 @@ use crate::{
     dashboard::{DashboardView, Module},
     quickview::fmt_bytes,
 };
-use fleet_agent::resources::{Agent, FleetActions, Issue, Receipt, Resource};
+use fleet_agent::resources::{Agent, Issue, Receipt, Resource};
 use gpui::{div, prelude::*, px, rgb, Context, FontWeight, KeyDownEvent, Window, WindowAppearance};
 use std::{
     sync::{
@@ -102,11 +102,11 @@ impl DashboardView {
             })
         });
         cx.spawn(async move |this, cx| {
-            let rows = work.await;
+            let row = work.await;
             let _ = this.update(cx, |view, cx| {
                 let a = &mut view.activity;
                 a.sampling = false;
-                if a.sampled == previous
+                if a.selected == selected && a.sampled == previous
                     && a.pending.is_none()
                     && a.active
                     && view.module == module
@@ -222,8 +222,8 @@ impl DashboardView {
         match event.keystroke.key.as_str() {
             "escape" => a.cancel(),
             _ if a.pending.is_some() => return,
-            "left" | "up" => a.selected = (a.selected + COUNT - 1) % COUNT,
-            "right" | "down" | "tab" => a.selected = (a.selected + 1) % COUNT,
+            "left" | "up" => a.select((a.selected + COUNT - 1) % COUNT),
+            "right" | "down" | "tab" => a.select((a.selected + 1) % COUNT),
             "enter" | "space" => self.apply_selected(cx),
             _ => return,
         }
@@ -372,7 +372,7 @@ impl DashboardView {
                     .child(label)
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if v.activity.pending.is_none() {
-                            v.activity.selected = i;
+                            v.activity.select(i);
                             cx.notify();
                         }
                     })),
