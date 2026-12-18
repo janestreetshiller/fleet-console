@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -132,6 +132,8 @@ pub struct Sample {
     pub disks: Vec<DiskRow>,
     pub net_down_bps: Option<f64>,
     pub net_up_bps: Option<f64>,
+    #[cfg(target_os = "linux")]
+    pub linux: crate::panel::LinuxStats,
     pub cpu_help: String,
 }
 
@@ -220,6 +222,8 @@ impl Sampler {
             disks,
             net_down_bps,
             net_up_bps,
+            #[cfg(target_os = "linux")]
+            linux: self.io.sample(elapsed),
             cpu_help: self.cpu_help.clone(),
         }
     }
@@ -268,7 +272,8 @@ fn network_rates(networks: &sysinfo::Networks, elapsed: Duration) -> (Option<f64
 }
 
 fn is_physical_interface(name: &str) -> bool {
-    const VIRTUAL_PREFIXES: [&str; 16] = [
+    const VIRTUAL_PREFIXES: [&str; 17] = [
+        "tailscale",
         "lo", "utun", "awdl", "llw", "bridge", "anpi", "gif", "stf", "docker", "veth", "virbr",
         "br-", "tun", "tap", "wg", "ppp",
     ];

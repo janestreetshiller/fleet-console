@@ -1544,6 +1544,9 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sysinfo",
+ "tempfile",
+ "uuid",
+ "zbus",
 ]
 
 [[package]]
